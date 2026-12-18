@@ -33,8 +33,10 @@ Three consequences worth knowing up front:
   and stops with the bridge. A client configured while the app is closed is
   fine — it just has no tools until you open the app.
 - Both ports (40404 for the bridge, 40405 for MCP) are bound to loopback only
-  and reject requests whose `Host` header is not `127.0.0.1` or `localhost`.
-  Nothing is exposed to your network, and DNS-rebinding attempts are refused.
+  and reject requests whose `Host` header is not `127.0.0.1` or `localhost`,
+  and any request carrying an `Origin` header (which a browser sends and an MCP
+  client does not). Nothing is exposed to your network, and DNS-rebinding
+  attempts and web pages are refused.
 - **The client has to run on the same machine as LogTapper.** An agent running
   in a container, in WSL, or over a remote SSH session cannot reach a LogTapper
   running on your desktop.

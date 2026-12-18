@@ -96,6 +96,14 @@ function runHttp(port: number): void {
       return;
     }
 
+    // A real MCP client never sends `Origin`; a browser always does on a
+    // cross-site request. Same rule as the bridge's `require_local`, so a web
+    // page cannot drive the tools even where a preflight would not stop it.
+    if (req.headers.origin !== undefined) {
+      res.writeHead(403, { "content-type": "text/plain" }).end("forbidden");
+      return;
+    }
+
     // Stateless Streamable HTTP: one server + transport per request, torn
     // down when the response closes. Registration is cheap (microseconds).
     const mcp = createServer();

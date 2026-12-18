@@ -26,6 +26,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { server } from "./server.ts";
+import { TOOL_META } from "./tool-meta.ts";
 
 // ---------------------------------------------------------------------------
 // Parse the authoritative route table straight from the Rust source, so this
@@ -287,6 +288,31 @@ describe("mcp-server tool → route coverage", () => {
 // Error contract: any non-2xx bridge response becomes `isError: true` with
 // the WireError's `code` surfaced in the result text.
 // ---------------------------------------------------------------------------
+
+describe("tool annotations", () => {
+  it("every registered tool has a tool-meta.ts entry, and nothing in the table is stale", async () => {
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual(Object.keys(TOOL_META).sort());
+  });
+
+  it("every tool advertises its title and an explicit readOnlyHint", async () => {
+    const { tools } = await client.listTools();
+    for (const tool of tools) {
+      expect(tool.title, `${tool.name} has no title`).toBe(TOOL_META[tool.name].title);
+      expect(tool.annotations, `${tool.name} has no annotations`).toEqual(TOOL_META[tool.name].annotations);
+      expect(typeof tool.annotations?.readOnlyHint, `${tool.name} must state readOnlyHint`).toBe("boolean");
+    }
+  });
+
+  it("a tool marked read-only never issues a non-GET bridge request in the route table", () => {
+    // `logtapper_settings` 'test' POSTs sample text for a redaction preview; it changes nothing.
+    const previewOnly = new Set(["logtapper_settings"]);
+    const offenders = ROUTE_TABLE.filter(
+      (row) => TOOL_META[row.tool]?.annotations.readOnlyHint === true && row.method !== "GET" && !previewOnly.has(row.tool),
+    ).map((row) => `${row.tool} ${row.method} ${row.route}`);
+    expect(offenders).toEqual([]);
+  });
+});
 
 describe("bridge error envelope", () => {
   it("a 404 WireError becomes isError:true with the code and message in the text", async () => {

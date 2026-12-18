@@ -12,7 +12,7 @@
  * runnable anywhere Node is, including a plain `npm ci` CI job.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
+import { copyFileSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -21,6 +21,9 @@ const serverRoot = resolve(here, '..');
 const repoRoot = resolve(serverRoot, '..');
 const staging = join(serverRoot, 'build');
 const outFile = join(serverRoot, 'dist', 'logtapper.mcpb');
+
+/** The app's own 512x512 icon, shown on the extension's row in Claude Desktop. */
+const appIcon = join(repoRoot, 'src-tauri', 'icons', 'icon.png');
 
 const pkg = JSON.parse(readFileSync(join(serverRoot, 'package.json'), 'utf8'));
 
@@ -45,7 +48,7 @@ const newestInput = () => {
     }
   };
   walk(join(serverRoot, 'src'));
-  for (const f of [join(serverRoot, 'package.json'), fileURLToPath(import.meta.url)]) {
+  for (const f of [join(serverRoot, 'package.json'), appIcon, fileURLToPath(import.meta.url)]) {
     newest = Math.max(newest, statSync(f).mtimeMs);
   }
   return newest;
@@ -79,7 +82,7 @@ if (!existsSync(join(staging, 'server', 'index.js'))) {
 // 3. Generate the manifest. Version and description come from package.json so
 //    they cannot drift from the server they describe.
 const manifest = {
-  manifest_version: '0.1',
+  manifest_version: '0.3',
   name: 'logtapper',
   display_name: 'LogTapper',
   version: pkg.version,
@@ -97,6 +100,13 @@ const manifest = {
   repository: { type: 'git', url: 'https://github.com/jpicklyk/logtapper' },
   license: 'GPL-3.0-or-later',
   keywords: ['logtapper', 'logs', 'android', 'logcat', 'bugreport', 'log-analysis'],
+  icon: 'icon.png',
+  // The relay is plain Node with no native code, so it runs wherever the
+  // host does. It needs global `fetch`, which Node has had since 18.
+  compatibility: {
+    platforms: ['darwin', 'win32', 'linux'],
+    runtimes: { node: '>=18.0.0' },
+  },
   // The relay only needs to know where the app serves MCP. Claude Desktop
   // renders `user_config` as extension settings and substitutes the value
   // into `env`, so a user who changed LogTapper's MCP port edits this once
@@ -124,6 +134,7 @@ const manifest = {
     },
   },
 };
+copyFileSync(appIcon, join(staging, 'icon.png'));
 writeFileSync(join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
 
 // 4. Pack.
