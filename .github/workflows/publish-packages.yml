@@ -173,8 +173,8 @@ jobs:
         # at the manifest root. `wingetcreate update` copies a root field only to entries where
         # that field is empty, then clears the root. Every entry has `Custom`, so root-level
         # switches are lost and winget falls back to `/S` for `SilentWithProgress` instead of
-        # our `/P`. This placement keeps the install behaviour but does not clear the validator:
-        # the 0.14.0 PR still got `Missing property Switches` with the switches on each entry.
+        # our `/P`. The validator flagged this placement on the 0.14.0 PR (`Missing property
+        # Switches`), but that PR merged into microsoft/winget-pkgs with the switches on each entry.
         run: |
           $url = "https://github.com/jpicklyk/LogTapper/releases/download/v$env:VERSION/LogTapper_${env:VERSION}_x64-setup.exe"
           .\wingetcreate.exe update jpicklyk.LogTapper --version $env:VERSION --urls "$url|x64|user" "$url|x64|machine" --submit --token $env:WINGET_PAT

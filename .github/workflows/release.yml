@@ -131,14 +131,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # `bun_target` is the Bun cross-compile target for the MCP sidecar. Both
+          # mac jobs run on Apple Silicon runners, so without an explicit target
+          # the "x86_64" sidecar would be an arm64 binary with an Intel name.
           - platform: windows-latest
             target: x86_64-pc-windows-msvc
+            bun_target: bun-windows-x64
           - platform: macos-latest
             target: aarch64-apple-darwin
+            bun_target: bun-darwin-arm64
           - platform: macos-latest
             target: x86_64-apple-darwin
+            bun_target: bun-darwin-x64
           - platform: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
+            bun_target: bun-linux-x64
 
     runs-on: ${{ matrix.platform }}
 
@@ -200,15 +207,38 @@ jobs:
 
       - name: Build MCP sidecar binary
         shell: bash
+        env:
+          BUN_TARGET: ${{ matrix.bun_target }}
         run: |
           cd mcp-server
           bun install --frozen-lockfile
-          bun run build:binary
+          bun run build:binary --target="$BUN_TARGET"
 
       - name: Rename MCP sidecar for Tauri target triple (Unix)
         if: matrix.platform != 'windows-latest'
         shell: bash
         run: mv mcp-server/dist/logtapper-mcp mcp-server/dist/logtapper-mcp-${{ matrix.target }}
+
+      # Tauri bundles the sidecar by file name and never checks its architecture,
+      # so a wrong-arch binary ships with a green build. Fail here instead.
+      - name: Check the MCP sidecar architecture (Unix)
+        if: matrix.platform != 'windows-latest'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          bin="mcp-server/dist/logtapper-mcp-$TARGET"
+          desc="$(file -b "$bin")"
+          echo "$bin: $desc"
+          case "$TARGET" in
+            x86_64-*)  expected='x86[-_]64' ;;
+            aarch64-*) expected='arm64|aarch64' ;;
+            *) echo "no architecture check for $TARGET" >&2; exit 1 ;;
+          esac
+          if ! echo "$desc" | grep -Eq "$expected"; then
+            echo "sidecar for $TARGET is not $expected" >&2
+            exit 1
+          fi
 
       - name: Rename MCP sidecar for Tauri target triple (Windows)
         if: matrix.platform == 'windows-latest'
