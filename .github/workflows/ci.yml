@@ -1,10 +1,13 @@
 name: CI
 
-# Lightweight checks on every pull request and on main. The full Windows and
+# Lightweight Linux checks on every pull request and on main. Windows tests run on
+# release tags, on demand, or for a PR labeled `test-windows`. The Windows and
 # macOS installer builds stay in release.yml (tag-triggered).
 
 on:
   pull_request:
+    # `labeled` lets the `test-windows` label start the Windows test job.
+    types: [opened, synchronize, reopened, labeled]
     paths-ignore:
       - 'docs/**'
       - 'design_docs/**'
@@ -16,6 +19,7 @@ on:
       - '.github/workflows/verify-*.yml'
   push:
     branches: [main]
+    tags: ['v*']
     paths-ignore:
       - 'docs/**'
       - 'design_docs/**'
@@ -26,16 +30,19 @@ on:
       - '.github/workflows/publish-packages.yml'
       - '.github/workflows/verify-*.yml'
 
+  workflow_dispatch:
+
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && 'label' || 'run' }}
   cancel-in-progress: true
 
 jobs:
   frontend:
     name: Frontend (types, tests)
+    if: github.event.action != 'labeled' && github.ref_type != 'tag'
     runs-on: ubuntu-latest
     env:
       # .npmrc pins os=win32 / cpu=x64 for the Windows dev machine; on a Linux
@@ -60,6 +67,7 @@ jobs:
 
   mcp-server:
     name: MCP server (types, tests)
+    if: github.event.action != 'labeled' && github.ref_type != 'tag'
     runs-on: ubuntu-latest
     env:
       # .npmrc pins os=win32 / cpu=x64 for the Windows dev machine; on a Linux
@@ -85,6 +93,7 @@ jobs:
 
   rust:
     name: Rust (check, bindings)
+    if: github.event.action != 'labeled' && github.ref_type != 'tag'
     runs-on: ubuntu-22.04
     env:
       # .npmrc pins os=win32 / cpu=x64 for the Windows dev machine; on a Linux
@@ -125,6 +134,13 @@ jobs:
   # runs on the platform the app's path rules target.
   rust-tests:
     name: Rust tests (Windows)
+    # Not on every push: Windows minutes cost double. Runs on release tags, on
+    # demand, or on a PR carrying the `test-windows` label.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.ref_type == 'tag' ||
+      (github.event_name == 'pull_request' &&
+       contains(github.event.pull_request.labels.*.name, 'test-windows'))
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
