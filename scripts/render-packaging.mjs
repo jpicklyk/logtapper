@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Render the Homebrew cask, Scoop manifest and Chocolatey package templates
- * for a release.
+ * Render the Homebrew cask, Scoop manifest, Chocolatey package and AUR
+ * PKGBUILD templates for a release.
  *
  *   node scripts/render-packaging.mjs --version 0.14.0 --out dist/packaging
  *   node scripts/render-packaging.mjs --check
@@ -10,7 +10,7 @@
  * per-asset SHA-256 of the GitHub release assets. This script fills them
  * in, either from `--sha256 <asset-basename>=<hex>` overrides (tests,
  * offline runs — the basename is the *rendered* filename, e.g.
- * `LogTapper_0.14.0_x64-setup.exe`) or by downloading the three assets from
+ * `LogTapper_0.14.0_x64-setup.exe`) or by downloading the four assets from
  * the GitHub release and hashing them as they stream in. `publish-packages.yml`
  * runs it without overrides.
  *
@@ -51,6 +51,7 @@ const ASSETS = {
   SHA256_ARM: (version) => `LogTapper_${version}_aarch64.dmg`,
   SHA256_X64: (version) => `LogTapper_${version}_x64.dmg`,
   SHA256_NSIS: (version) => `LogTapper_${version}_x64-setup.exe`,
+  SHA256_DEB: (version) => `LogTapper_${version}_amd64.deb`,
 };
 
 const TEMPLATES = [
@@ -61,6 +62,7 @@ const TEMPLATES = [
     src: 'packaging/chocolatey/tools/chocolateyinstall.ps1.tmpl',
     out: 'chocolatey/tools/chocolateyinstall.ps1',
   },
+  { src: 'packaging/aur/PKGBUILD.tmpl', out: 'aur/PKGBUILD' },
   // No placeholders: rendered as a verbatim copy (see the header comment).
   {
     src: 'packaging/chocolatey/tools/chocolateyuninstall.ps1',
@@ -77,6 +79,11 @@ function packageJsonVersion() {
 // names and URLs that exist nowhere, so it is refused rather than guessed at.
 const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const SHA256_RE = /^[0-9a-f]{64}$/i;
+
+// An Arch pkgver cannot contain a hyphen, so a pre-release `1.2.3-rc.1` becomes `1.2.3_rc.1`.
+function pkgver(version) {
+  return version.replace(/-/g, '_');
+}
 
 function releaseAssetUrl(version, asset) {
   return `https://github.com/${REPO}/releases/download/v${version}/${asset}`;
@@ -159,7 +166,7 @@ function renderTemplate(template, values) {
 }
 
 function writeRendered(outDir, version, hashes, iconCommit) {
-  const values = { VERSION: version, ICON_COMMIT: iconCommit, ...hashes };
+  const values = { VERSION: version, PKGVER: pkgver(version), ICON_COMMIT: iconCommit, ...hashes };
   for (const t of TEMPLATES) {
     const rendered = renderTemplate(t, values);
     const outPath = join(outDir, t.out);
@@ -175,6 +182,7 @@ function check() {
   const dummyIconCommit = '0'.repeat(40);
   const values = {
     VERSION: version,
+    PKGVER: pkgver(version),
     ICON_COMMIT: dummyIconCommit,
     ...Object.fromEntries(Object.keys(ASSETS).map((k) => [k, dummy])),
   };

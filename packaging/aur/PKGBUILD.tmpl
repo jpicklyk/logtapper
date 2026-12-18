@@ -1,0 +1,29 @@
+# Maintainer: Jeff Picklyk
+#
+# Rendered from packaging/aur/PKGBUILD.tmpl in jpicklyk/logtapper by
+# scripts/render-packaging.mjs; edit the template there, not the AUR copy.
+pkgname=logtapper-bin
+pkgver={{PKGVER}}
+pkgrel=1
+pkgdesc='Android log file analyzer with AI-assisted analysis'
+arch=('x86_64')
+url='https://github.com/jpicklyk/LogTapper'
+license=('GPL-3.0-or-later')
+depends=('glibc' 'gtk3' 'openssl' 'webkit2gtk-4.1')
+provides=('logtapper')
+conflicts=('logtapper')
+# Stripped upstream; the release build is what gets signed and tested.
+options=('!strip')
+# pkgver cannot hold a hyphen, so a pre-release (dispatch only) maps `-` to `_`
+# there and the real version stays in _version for the download URL.
+_version={{VERSION}}
+source=("LogTapper_${_version}_amd64.deb::https://github.com/jpicklyk/LogTapper/releases/download/v${_version}/LogTapper_${_version}_amd64.deb")
+sha256sums=('{{SHA256_DEB}}')
+# makepkg would unpack the .deb into debian-binary and the two inner tarballs;
+# package() reads data.tar straight out of it instead.
+noextract=("LogTapper_${_version}_amd64.deb")
+
+package() {
+  bsdtar -xOf "LogTapper_${_version}_amd64.deb" --include='data.tar.*' |
+    bsdtar -xf - -C "$pkgdir" --no-same-owner
+}

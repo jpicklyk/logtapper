@@ -24,6 +24,7 @@ test('overrides render both files with the expected version/hash strings, no net
     const armHash = 'a'.repeat(64);
     const x64Hash = 'b'.repeat(64);
     const nsisHash = 'c'.repeat(64);
+    const debHash = 'd'.repeat(64);
     const { status, stderr } = run([
       '--version',
       '9.9.9',
@@ -35,6 +36,8 @@ test('overrides render both files with the expected version/hash strings, no net
       `LogTapper_9.9.9_x64.dmg=${x64Hash}`,
       '--sha256',
       `LogTapper_9.9.9_x64-setup.exe=${nsisHash}`,
+      '--sha256',
+      `LogTapper_9.9.9_amd64.deb=${debHash}`,
     ]);
     assert.equal(status, 0, stderr);
 
@@ -68,6 +71,12 @@ test('overrides render both files with the expected version/hash strings, no net
     );
     assert.doesNotMatch(installScript, /\{\{/);
 
+    const pkgbuild = readFileSync(join(outDir, 'aur/PKGBUILD'), 'utf8');
+    assert.match(pkgbuild, /^pkgver=9\.9\.9$/m);
+    assert.match(pkgbuild, /^_version=9\.9\.9$/m);
+    assert.match(pkgbuild, new RegExp(`^sha256sums=\\('${debHash}'\\)$`, 'm'));
+    assert.doesNotMatch(pkgbuild, /\{\{/);
+
     // No placeholders: rendering chocolateyuninstall.ps1 must leave it byte-for-byte.
     const copiedUninstall = readFileSync(join(outDir, 'chocolatey/tools/chocolateyuninstall.ps1'));
     const sourceUninstall = readFileSync(
@@ -95,6 +104,8 @@ test('--icon-commit reaches the nuspec iconUrl', () => {
       `LogTapper_9.9.9_x64.dmg=${'b'.repeat(64)}`,
       '--sha256',
       `LogTapper_9.9.9_x64-setup.exe=${'c'.repeat(64)}`,
+      '--sha256',
+      `LogTapper_9.9.9_amd64.deb=${'d'.repeat(64)}`,
     ]);
     assert.equal(status, 0, stderr);
 
@@ -146,6 +157,7 @@ test('--check passes on the committed templates', () => {
   assert.match(stdout, /packaging\/chocolatey\/logtapper\.nuspec\.tmpl: ok/);
   assert.match(stdout, /packaging\/chocolatey\/tools\/chocolateyinstall\.ps1\.tmpl: ok/);
   assert.match(stdout, /packaging\/chocolatey\/tools\/chocolateyuninstall\.ps1: ok/);
+  assert.match(stdout, /packaging\/aur\/PKGBUILD\.tmpl: ok/);
   assert.match(stdout, /all templates render cleanly/);
 });
 
@@ -211,4 +223,26 @@ test('--version with a leading v is refused', () => {
   assert.equal(status, 2);
   assert.doesNotMatch(stdout, /downloading/);
   assert.match(stderr, /no leading v/);
+});
+
+test('a pre-release version maps hyphens to underscores in pkgver only', () => {
+  const outDir = mkdtempSync(join(tmpdir(), 'render-packaging-'));
+  try {
+    const v = '9.9.9-rc.1';
+    const { status, stderr } = run([
+      '--version',
+      v,
+      '--out',
+      outDir,
+      ...[`LogTapper_${v}_aarch64.dmg`, `LogTapper_${v}_x64.dmg`, `LogTapper_${v}_x64-setup.exe`, `LogTapper_${v}_amd64.deb`].flatMap(
+        (name) => ['--sha256', `${name}=${'e'.repeat(64)}`],
+      ),
+    ]);
+    assert.equal(status, 0, stderr);
+    const pkgbuild = readFileSync(join(outDir, 'aur/PKGBUILD'), 'utf8');
+    assert.match(pkgbuild, /^pkgver=9\.9\.9_rc\.1$/m);
+    assert.match(pkgbuild, /^_version=9\.9\.9-rc\.1$/m);
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
 });

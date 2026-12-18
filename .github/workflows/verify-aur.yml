@@ -1,0 +1,94 @@
+name: Verify AUR package
+
+# Builds the rendered logtapper-bin PKGBUILD on Arch, installs it, checks the
+# binaries resolve every shared library and removes it again
+# (scripts/verify-aur.sh). Nothing is pushed from here: no SSH key.
+#
+# Runs on PRs that touch the package, on demand, and as a gate in front of
+# publish-packages.yml's AUR push (workflow_call), which pushes the PKGBUILD
+# and .SRCINFO this run produced.
+on:
+  pull_request:
+    paths:
+      - 'packaging/aur/**'
+      - 'scripts/render-packaging.mjs'
+      - 'scripts/verify-aur.sh'
+      - '.github/workflows/verify-aur.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Released version to verify, without the v (default: latest release)"
+        required: false
+  workflow_call:
+    inputs:
+      version:
+        description: "Released version to verify, without the v"
+        type: string
+        required: true
+    outputs:
+      artifact:
+        description: "Name of the artifact holding the verified PKGBUILD and .SRCINFO"
+        value: ${{ jobs.verify.outputs.artifact }}
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: archlinux:base-devel
+    outputs:
+      artifact: ${{ steps.version.outputs.artifact }}
+    steps:
+      # git first, so actions/checkout does a real clone; nodejs renders the
+      # templates; github-cli resolves the latest release.
+      - name: Install tools
+        run: pacman -Syu --noconfirm git nodejs github-cli namcap
+
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      # PRs and a bare dispatch verify against the latest published release,
+      # the only assets guaranteed to exist.
+      - name: Resolve the version to verify
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          v="$INPUT_VERSION"
+          if [ -z "$v" ]; then
+            v="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          fi
+          v="${v#v}"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "artifact=logtapper-$v-aur" >> "$GITHUB_OUTPUT"
+          echo "verifying logtapper-bin $v"
+
+      # Only the .deb hash feeds the PKGBUILD, so the DMGs and the NSIS
+      # installer get dummies and are never downloaded.
+      - name: Render the PKGBUILD
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          dummy="$(printf '0%.0s' $(seq 64))"
+          node scripts/render-packaging.mjs --version "$VERSION" --out out \
+            --sha256 "LogTapper_${VERSION}_aarch64.dmg=$dummy" \
+            --sha256 "LogTapper_${VERSION}_x64.dmg=$dummy" \
+            --sha256 "LogTapper_${VERSION}_x64-setup.exe=$dummy"
+
+      - name: Build and install-test the package
+        run: ./scripts/verify-aur.sh out/aur verified
+
+      - name: Keep the verified files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.version.outputs.artifact }}
+          path: |
+            verified/PKGBUILD
+            verified/.SRCINFO
+          include-hidden-files: true
+          if-no-files-found: error
