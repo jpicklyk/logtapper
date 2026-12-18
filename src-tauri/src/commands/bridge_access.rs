@@ -128,10 +128,69 @@ fn strip_verbatim_prefix(p: &Path) -> PathBuf {
     }
 }
 
-/// Canonicalize `p`, strip the `\\?\` prefix, and lowercase the result for
-/// case-insensitive comparison (NTFS is case-insensitive; same rationale as
-/// `core::session_identity::canonical_path_string`, which this deliberately
-/// does not reuse: that helper *falls back* to the original path string when
+/// Whether this platform's filesystems compare paths without regard to case:
+/// NTFS on Windows and APFS/HFS+ (default formatting) on macOS do; Linux
+/// filesystems do not. Path comparisons in this module fold case only where
+/// the filesystem does — on Linux `/logs` and `/LOGS` are different
+/// directories, so folding there would let an allowlist entry admit a
+/// directory it does not name.
+pub(crate) const PATHS_CASE_INSENSITIVE: bool = cfg!(any(windows, target_os = "macos"));
+
+/// Put an already-canonicalized path string into comparison form: lowercased
+/// where [`PATHS_CASE_INSENSITIVE`], unchanged otherwise. The one place the
+/// case rule is applied, so every comparison in this module agrees.
+fn fold_path_case(s: String) -> String {
+    if PATHS_CASE_INSENSITIVE {
+        s.to_lowercase()
+    } else {
+        s
+    }
+}
+
+/// Raw-form path hygiene (step 1 of [`validate_open_path`]): pure string
+/// checks, no filesystem access. `raw` is already known to be absolute.
+///
+/// Windows: only a plain drive prefix (`C:\...`) is acceptable. Reject by
+/// parsed prefix kind, not by string form: Windows accepts `/` and `\`
+/// interchangeably, so `/\server\share` and `\/server/share` parse as UNC even
+/// though neither starts with a literal `\\` or `//`. UNC would make this
+/// process issue outbound SMB, and verbatim/device forms bypass the
+/// normalization the containment check depends on. NTFS alternate data
+/// streams (a `:` at a byte index > 1 — index 1 is the drive-letter colon) are
+/// rejected too.
+#[cfg(windows)]
+fn check_raw_form(raw: &str) -> Result<(), OpenAccessError> {
+    match Path::new(raw).components().next() {
+        Some(std::path::Component::Prefix(p))
+            if matches!(p.kind(), std::path::Prefix::Disk(_)) => {}
+        _ => {
+            return Err(OpenAccessError::InvalidPath(
+                "only local drive paths (C:\\...) are allowed; UNC (\\\\server\\share), verbatim (\\\\?\\...), and device (\\\\.\\...) paths are not"
+                    .to_string(),
+            ));
+        }
+    }
+    if raw.match_indices(':').any(|(i, _)| i > 1) {
+        return Err(OpenAccessError::InvalidPath(
+            "alternate data stream paths are not allowed".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Raw-form path hygiene on Unix: an absolute path is a plain `/`-rooted path
+/// with no prefix forms to reject, and `:` is an ordinary file-name character
+/// (no alternate data streams), so nothing beyond the absoluteness check
+/// applies. Canonicalize and containment (steps 2-6) do the real work.
+#[cfg(not(windows))]
+fn check_raw_form(_raw: &str) -> Result<(), OpenAccessError> {
+    Ok(())
+}
+
+/// Canonicalize `p`, strip the `\\?\` prefix, and fold case where the platform
+/// compares paths case-insensitively (see [`PATHS_CASE_INSENSITIVE`]). Same
+/// rationale as `core::session_identity::canonical_path_string`, which this
+/// deliberately does not reuse: that helper *falls back* to the original path string when
 /// canonicalization fails, which is correct for its use — deterministic
 /// session ids even for a file that no longer exists — but wrong here, where
 /// a canonicalize failure must be distinguishable so callers can skip a
@@ -144,12 +203,12 @@ fn strip_verbatim_prefix(p: &Path) -> PathBuf {
 pub fn canonical_compare_form(p: &Path) -> Option<String> {
     let canonical = std::fs::canonicalize(p).ok()?;
     let stripped = strip_verbatim_prefix(&canonical);
-    Some(stripped.to_string_lossy().to_lowercase())
+    Some(fold_path_case(stripped.to_string_lossy().into_owned()))
 }
 
 /// True iff every component of `dir_normalized` is a prefix of the
 /// components of `candidate_normalized`, in order. Both strings must already
-/// be normalized (canonicalized, prefix-stripped, lowercased) via
+/// be normalized (canonicalized, prefix-stripped, case-folded) via
 /// [`canonical_compare_form`] or the equivalent inline steps in
 /// [`validate_open_path`].
 ///
@@ -184,10 +243,10 @@ fn components_prefix(dir_normalized: &str, candidate_normalized: &str) -> bool {
 /// Validation order (each step is load-bearing — do not reorder):
 ///
 /// 1. **Raw-form rejection** (pure string checks, no filesystem access):
-///    reject non-absolute input; reject `\\`/`//`-prefixed paths (covers UNC
-///    shares, `\\?\` verbatim paths, and `\\.\` device paths); reject NTFS
-///    alternate data streams (a `:` at a byte index > 1 — index 1 is the
-///    drive-letter colon in `C:\...`, which must NOT be rejected).
+///    reject non-absolute input, then apply the platform's
+///    [`check_raw_form`] — on Windows, anything but a plain drive path (UNC
+///    shares, `\\?\` verbatim paths, `\\.\` device paths) and NTFS alternate
+///    data streams; on Unix nothing further.
 /// 2. **Canonicalize** `raw` via `std::fs::canonicalize`. Failure (file does
 ///    not exist, permission denied, junction loop, ...) maps to
 ///    `NotAllowed` — the SAME variant used for "outside every allowed dir",
@@ -197,8 +256,8 @@ fn components_prefix(dir_normalized: &str, candidate_normalized: &str) -> bool {
 ///    checked against the *resolved* target — a symlink inside an allowed
 ///    directory that points outside it is rejected, not silently followed.
 /// 3. **Normalize** the canonicalized result for comparison: strip the
-///    `\\?\` prefix, then lowercase (Windows path comparison is
-///    case-insensitive).
+///    `\\?\` prefix, then fold case where the platform's filesystems are
+///    case-insensitive ([`PATHS_CASE_INSENSITIVE`]: Windows and macOS).
 /// 4. **Auto-permit reopen**: if the normalized form matches an entry in
 ///    `open_session_canonical_paths`, return `Ok` immediately.
 /// 5. **Allow-all bypass**: if `allow_all` is set, return `Ok` immediately
@@ -227,27 +286,7 @@ pub fn validate_open_path(
             "path must be absolute".to_string(),
         ));
     }
-    // Reject by parsed prefix kind, not by string form: Windows accepts `/`
-    // and `\` interchangeably, so `/\server\share` and `\/server/share` parse
-    // as UNC even though neither starts with a literal `\\` or `//`. Only a
-    // plain drive prefix (`C:\...`) is acceptable — UNC would make this
-    // process issue outbound SMB, and verbatim/device forms bypass the
-    // normalization the containment check depends on.
-    match Path::new(raw).components().next() {
-        Some(std::path::Component::Prefix(p))
-            if matches!(p.kind(), std::path::Prefix::Disk(_)) => {}
-        _ => {
-            return Err(OpenAccessError::InvalidPath(
-                "only local drive paths (C:\\...) are allowed; UNC (\\\\server\\share), verbatim (\\\\?\\...), and device (\\\\.\\...) paths are not"
-                    .to_string(),
-            ));
-        }
-    }
-    if raw.match_indices(':').any(|(i, _)| i > 1) {
-        return Err(OpenAccessError::InvalidPath(
-            "alternate data stream paths are not allowed".to_string(),
-        ));
-    }
+    check_raw_form(raw)?;
 
     // Step 2: canonicalize. Unresolvable → NotAllowed (indistinguishable from
     // "outside the allowlist" by design — see OpenAccessError doc comment).
@@ -255,7 +294,7 @@ pub fn validate_open_path(
 
     // Step 3: normalize for comparison.
     let candidate_display = strip_verbatim_prefix(&canonical);
-    let candidate_normalized = candidate_display.to_string_lossy().to_lowercase();
+    let candidate_normalized = fold_path_case(candidate_display.to_string_lossy().into_owned());
 
     // Step 4: auto-permit reopen of an already-open session.
     if open_session_canonical_paths
@@ -322,6 +361,7 @@ mod tests {
         assert!(matches!(result, Err(OpenAccessError::InvalidPath(_))));
     }
 
+    #[cfg(windows)]
     #[test]
     fn unc_share_is_rejected_as_invalid_path() {
         let result = validate_open_path(&[], &[], r"\\server\share\file.log", false);
@@ -331,6 +371,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn verbatim_prefix_is_rejected_as_invalid_path() {
         let result = validate_open_path(&[], &[], r"\\?\C:\x", false);
@@ -340,6 +381,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn device_prefix_is_rejected_as_invalid_path() {
         let result = validate_open_path(&[], &[], r"\\.\C:\x", false);
@@ -349,6 +391,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn forward_slash_unc_is_rejected_as_invalid_path() {
         let result = validate_open_path(&[], &[], "//server/share", false);
@@ -358,6 +401,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn mixed_separator_unc_is_rejected_as_invalid_path() {
         // Windows treats `/` and `\` interchangeably, so a leading `/\` or
@@ -374,6 +418,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn alternate_data_stream_is_rejected() {
         let result = validate_open_path(&[], &[], r"C:\somewhere\file.log:hidden-stream", false);
@@ -484,6 +529,7 @@ mod tests {
         );
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn case_insensitive_match_is_allowed() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -492,8 +538,8 @@ mod tests {
         let file = write_file(&allowed, "device.log", "data");
 
         // Uppercase the whole raw path (drive letter + directory names) —
-        // Windows filesystem lookups are case-insensitive, so this still
-        // resolves to the same file, and comparison must match too.
+        // filesystem lookups are case-insensitive on Windows and macOS, so this
+        // still resolves to the same file, and comparison must match too.
         let uppercased = file.to_uppercase();
 
         let allowed_dirs = vec![allowed.to_string_lossy().into_owned()];
@@ -576,6 +622,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn allow_all_still_rejects_unc_path() {
         let result = validate_open_path(&[], &[], r"\\server\share\file.log", true);
@@ -585,6 +632,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn allow_all_still_rejects_alternate_data_stream() {
         let result = validate_open_path(&[], &[], r"C:\somewhere\file.log:hidden-stream", true);
@@ -638,13 +686,17 @@ mod tests {
     // either Administrator privileges or Windows Developer Mode enabled, and
     // `mklink /J` (junctions, which need neither) requires shelling out to
     // `cmd.exe` — neither is reliable in an arbitrary CI/test environment, so
-    // this is `#[ignore]`d rather than flaking the suite.
+    // on Windows this is `#[ignore]`d rather than flaking the suite. Unix
+    // symlinks need no privileges, so it runs normally there.
     //
-    // To run manually: enable Developer Mode (Settings > Privacy & Security >
+    // To run on Windows: enable Developer Mode (Settings > Privacy & Security >
     // For developers > Developer Mode) or run as Administrator, then:
     //   cargo test --manifest-path src-tauri/Cargo.toml junction_escape_is_rejected -- --ignored
     #[test]
-    #[ignore = "requires Developer Mode or Administrator privileges to create a symlink/junction"]
+    #[cfg_attr(
+        windows,
+        ignore = "requires Developer Mode or Administrator privileges to create a symlink/junction"
+    )]
     fn junction_escape_is_rejected() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let allowed = tmp.path().join("allowed");
@@ -687,23 +739,77 @@ mod tests {
     }
 
     #[test]
-    fn canonical_compare_form_lowercases_and_strips_verbatim_prefix() {
+    fn canonical_compare_form_folds_case_per_platform_and_strips_verbatim_prefix() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let form = canonical_compare_form(tmp.path()).expect("canonicalize tempdir");
+        let dir = tmp.path().join("MixedCase");
+        fs::create_dir_all(&dir).unwrap();
+        let form = canonical_compare_form(&dir).expect("canonicalize test dir");
         assert!(!form.starts_with(r"\\?\"), "verbatim prefix must be stripped: {form}");
-        assert_eq!(form, form.to_lowercase(), "form must already be lowercased");
+        if PATHS_CASE_INSENSITIVE {
+            assert_eq!(form, form.to_lowercase(), "form must be lowercased: {form}");
+        } else {
+            assert!(form.ends_with("MixedCase"), "case must be preserved: {form}");
+        }
+    }
+
+    // ── Unix-only behavior ───────────────────────────────────────────────────
+
+    /// `:` is an ordinary file-name character on Unix (there are no alternate
+    /// data streams), so a real log file with a colon in its name must open.
+    #[cfg(not(windows))]
+    #[test]
+    fn colon_in_unix_file_name_is_permitted() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let allowed = tmp.path().join("allowed");
+        fs::create_dir_all(&allowed).unwrap();
+        let file = write_file(&allowed, "logcat_12:30:00.log", "data");
+
+        let allowed_dirs = vec![allowed.to_string_lossy().into_owned()];
+        let result = validate_open_path(&allowed_dirs, &[], &file, false);
+        assert!(result.is_ok(), "a colon in a Unix file name must be allowed: {result:?}");
+    }
+
+    /// On Linux `logs` and `LOGS` are different directories, so an allowlist
+    /// entry for one must not admit files in the other.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn case_differing_sibling_dir_is_not_matched_on_linux() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let logs = tmp.path().join("logs");
+        let logs_upper = tmp.path().join("LOGS");
+        fs::create_dir_all(&logs).unwrap();
+        fs::create_dir_all(&logs_upper).unwrap();
+        let other_file = write_file(&logs_upper, "secret.log", "data");
+
+        let allowed_dirs = vec![logs.to_string_lossy().into_owned()];
+        let result = validate_open_path(&allowed_dirs, &[], &other_file, false);
+        assert_eq!(
+            result,
+            Err(OpenAccessError::NotAllowed),
+            "allowlist entry `logs` must not admit `LOGS` on a case-sensitive filesystem"
+        );
     }
 
     // ── components_prefix ────────────────────────────────────────────────────
 
+    /// Build a platform-native path string from components, so the
+    /// `components_prefix` tests parse the same way on every OS.
+    fn native(parts: &[&str]) -> String {
+        parts
+            .iter()
+            .fold(std::path::PathBuf::from(std::path::MAIN_SEPARATOR_STR), |p, c| p.join(c))
+            .to_string_lossy()
+            .into_owned()
+    }
+
     #[test]
     fn components_prefix_rejects_string_prefix_that_is_not_a_path_prefix() {
-        assert!(!components_prefix(r"c:\logs", r"c:\logs-evil\file.log"));
+        assert!(!components_prefix(&native(&["logs"]), &native(&["logs-evil", "file.log"])));
     }
 
     #[test]
     fn components_prefix_accepts_true_nesting() {
-        assert!(components_prefix(r"c:\logs", r"c:\logs\sub\file.log"));
-        assert!(components_prefix(r"c:\logs", r"c:\logs"));
+        assert!(components_prefix(&native(&["logs"]), &native(&["logs", "sub", "file.log"])));
+        assert!(components_prefix(&native(&["logs"]), &native(&["logs"])));
     }
 }

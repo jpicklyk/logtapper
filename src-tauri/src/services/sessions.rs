@@ -1380,6 +1380,28 @@ mod tests {
 
     // ── close_stale_sessions ─────────────────────────────────────────────────
 
+    /// On a case-sensitive filesystem (Linux) two spellings that differ only in
+    /// case are two different files, so reopening one must not close the
+    /// other's session.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn close_stale_sessions_keeps_a_case_differing_distinct_file_open() {
+        let (ctx, tmp) = test_ctx().build();
+        let lower = tmp.path().join("device.log");
+        let upper = tmp.path().join("DEVICE.log");
+        std::fs::write(&lower, "lower\n").expect("write lower");
+        std::fs::write(&upper, "upper\n").expect("write upper");
+
+        insert_session(&ctx, "lower-id", Some(&lower.to_string_lossy()));
+        close_stale_sessions(&ctx, &upper.to_string_lossy()).unwrap();
+
+        assert!(
+            ctx.state().sessions.lock().unwrap().contains_key("lower-id"),
+            "a different file that differs only in case must stay open"
+        );
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn close_stale_sessions_matches_differently_cased_paths_to_same_file() {
         let (ctx, tmp) = test_ctx().build();
