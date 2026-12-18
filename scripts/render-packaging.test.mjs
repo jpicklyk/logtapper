@@ -173,3 +173,42 @@ test('a malformed placeholder fails the render instead of surviving into the out
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+
+test('a --sha256 value that is not 64 hex characters is refused', () => {
+  const { status, stderr } = run([
+    '--version',
+    '9.9.9',
+    '--out',
+    join(tmpdir(), 'render-packaging-unused'),
+    '--sha256',
+    'LogTapper_9.9.9_aarch64.dmg=' + 'z'.repeat(64),
+  ]);
+  assert.equal(status, 2);
+  assert.match(stderr, /not 64 hex characters/);
+});
+
+test('a --sha256 override naming no asset of the version fails before any download', () => {
+  const { status, stdout, stderr } = run([
+    '--version',
+    '9.9.9',
+    '--out',
+    join(tmpdir(), 'render-packaging-unused'),
+    '--sha256',
+    'LogTapper_9.9.9_arm64.dmg=' + 'a'.repeat(64),
+  ]);
+  assert.notEqual(status, 0);
+  assert.doesNotMatch(stdout, /downloading/);
+  assert.match(stderr, /names no asset of 9\.9\.9: LogTapper_9\.9\.9_arm64\.dmg/);
+});
+
+test('--version with a leading v is refused', () => {
+  const { status, stdout, stderr } = run([
+    '--version',
+    'v9.9.9',
+    '--out',
+    join(tmpdir(), 'render-packaging-unused'),
+  ]);
+  assert.equal(status, 2);
+  assert.doesNotMatch(stdout, /downloading/);
+  assert.match(stderr, /no leading v/);
+});

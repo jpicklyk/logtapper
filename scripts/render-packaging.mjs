@@ -73,6 +73,11 @@ function packageJsonVersion() {
   return pkg.version;
 }
 
+// The bare version, as in package.json. A leading `v` would produce asset
+// names and URLs that exist nowhere, so it is refused rather than guessed at.
+const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const SHA256_RE = /^[0-9a-f]{64}$/i;
+
 function releaseAssetUrl(version, asset) {
   return `https://github.com/${REPO}/releases/download/v${version}/${asset}`;
 }
@@ -104,6 +109,14 @@ async function sha256OfUrl(url) {
 }
 
 async function resolveHashes(version, overrides) {
+  // A misspelled override would otherwise be ignored and its asset downloaded.
+  const expected = Object.values(ASSETS).map((assetFor) => assetFor(version));
+  const unknown = [...overrides.keys()].filter((name) => !expected.includes(name));
+  if (unknown.length > 0) {
+    throw new Error(
+      `--sha256 names no asset of ${version}: ${unknown.join(', ')} (expected one of ${expected.join(', ')})`,
+    );
+  }
   const hashes = {};
   for (const [placeholder, assetFor] of Object.entries(ASSETS)) {
     const asset = assetFor(version);
@@ -198,7 +211,12 @@ function parseArgs(argv) {
         console.error(`--sha256 expects <asset-basename>=<hex>, got ${pair ?? '(nothing)'}`);
         process.exit(2);
       }
-      args.sha256.set(pair.slice(0, eq), pair.slice(eq + 1));
+      const hex = pair.slice(eq + 1);
+      if (!SHA256_RE.test(hex)) {
+        console.error(`--sha256 for ${pair.slice(0, eq)} is not 64 hex characters: ${hex}`);
+        process.exit(2);
+      }
+      args.sha256.set(pair.slice(0, eq), hex.toLowerCase());
     } else {
       console.error(`unrecognized argument: ${arg}`);
       process.exit(2);
@@ -220,6 +238,10 @@ async function main() {
     process.exit(2);
   }
   const version = args.version ?? packageJsonVersion();
+  if (!VERSION_RE.test(version)) {
+    console.error(`--version expects a bare semver such as 1.2.3 (no leading v), got ${version}`);
+    process.exit(2);
+  }
   const outDir = resolve(args.out);
   const iconCommit = resolveIconCommit(args.iconCommit);
   const hashes = await resolveHashes(version, args.sha256);
