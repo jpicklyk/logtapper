@@ -31,7 +31,7 @@ use tauri::Url;
 /// the `tauri:` scheme instead, which [`is_app_navigation`] accepts wholesale.
 const PROD_APP_HOST: &str = "tauri.localhost";
 
-/// Loopback hosts the Vite dev servers bind to (React 1420 / Solid 1421, plus
+/// Loopback hosts the Vite dev server binds to (Solid on 1421, plus
 /// the `--config` bench overlays). Accepted in debug builds only — see
 /// [`is_app_navigation_with`].
 const DEV_APP_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
@@ -126,9 +126,9 @@ mod tests {
     #[test]
     fn allows_the_vite_dev_servers_and_bench_overlays_in_dev_only() {
         for raw in [
-            "http://localhost:1420/",           // React dev server
+            "http://localhost:1421/",           // Solid dev server
             "http://localhost:1421/?bench=1",   // Solid dev server, bench mode
-            "http://127.0.0.1:1420/index.html", // same server by address
+            "http://127.0.0.1:1421/index.html", // same server by address
             "http://[::1]:1421/",               // and over IPv6 loopback
         ] {
             assert!(allows(raw, true), "dev build should allow {raw}");

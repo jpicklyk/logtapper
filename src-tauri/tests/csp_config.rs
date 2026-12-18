@@ -35,11 +35,9 @@ const REQUIRED_DIRECTIVES: &[(&str, &[&str])] = &[
 ];
 
 /// Extra sources `devCsp`'s `connect-src` must carry on top of the production
-/// set, for the Vite dev servers' HMR websockets (React on 1420, Solid on 1421).
+/// set, for the Vite dev server's HMR websocket (Solid on 1421).
 const DEV_CONNECT_EXTRA: &[&str] = &[
-    "ws://localhost:1420",
     "ws://localhost:1421",
-    "http://localhost:1420",
     "http://localhost:1421",
 ];
 

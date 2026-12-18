@@ -33,8 +33,8 @@ one policy: overlays only override `build`, never `app` — pinned by
 ```
 default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
 img-src 'self' data: asset: http://asset.localhost; font-src 'self' data:;
-connect-src 'self' ipc: http://ipc.localhost [+ ws://localhost:1420 ws://localhost:1421
-  http://localhost:1420 http://localhost:1421 in devCsp only];
+connect-src 'self' ipc: http://ipc.localhost [+ ws://localhost:1421
+  http://localhost:1421 in devCsp only];
 object-src 'none'; base-uri 'self'; frame-ancestors 'none';
 ```
 
@@ -52,7 +52,7 @@ Pinned by `src-tauri/tests/csp_config.rs` (`cargo test --test csp_config`). Devi
 - **`connect-src 'self' ipc: http://ipc.localhost`** — Tauri IPC (`http://ipc.localhost` on
   Windows, `ipc:` elsewhere). The frontend never calls `fetch`/`WebSocket`/`XMLHttpRequest`.
   The MCP bridge (`127.0.0.1:40404`) is a separate transport the frontend never calls and is
-  deliberately **not** in `connect-src`. `devCsp` adds the Vite dev servers' HMR ports.
+  deliberately **not** in `connect-src`. `devCsp` adds the Solid Vite dev server's HMR port (1421).
 - Never add `'unsafe-eval'` or a bare `*` source to any directive — pinned by `csp_config.rs`.
 
 **`devCsp` is not enforced by `npx tauri dev` on desktop** (the webview loads the Vite
