@@ -124,14 +124,14 @@ jobs:
         run: sed -i '/^\[target.x86_64-pc-windows-msvc\]/,/^linker/d' .cargo/config.toml
       - name: cargo check
         run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
-      - name: Regenerate TS bindings
-        run: cargo test --manifest-path src-tauri/Cargo.toml --test export_bindings
+      - name: cargo test (also regenerates the TS bindings via export_bindings)
+        run: cargo test --manifest-path src-tauri/Cargo.toml
       - name: Generated TS bindings are up to date
         run: git diff --exit-code -- src-shared/bridge/generated
 
-  # The backend's path policy and its tests are Windows-specific (drive-letter
-  # paths, case-insensitive matching): 35 tests fail on Linux, so the suite
-  # runs on the platform the app's path rules target.
+  # The full suite also runs on Linux in the `rust` job above. This job covers
+  # the tests gated `#[cfg(windows)]` (drive-letter, UNC, alternate-data-stream
+  # and case-insensitive path rules) and the Windows build itself.
   rust-tests:
     name: Rust tests (Windows)
     # Not on every push: Windows minutes cost double. Runs on release tags, on
