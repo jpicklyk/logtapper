@@ -157,11 +157,9 @@ mod tests {
         // Exercise the filter/page math directly against a hand-built section
         // list rather than a parsed source, since `core::session`'s section
         // parser is out of scope here and already covered by its own tests.
-        let sections = vec![
-            SectionInfo { name: "DUMPSYS NORMAL".into(), start_line: 10, end_line: 40, parent_index: None },
+        let sections = [SectionInfo { name: "DUMPSYS NORMAL".into(), start_line: 10, end_line: 40, parent_index: None },
             SectionInfo { name: "wifi".into(), start_line: 20, end_line: 30, parent_index: Some(0) },
-            SectionInfo { name: "SYSTEM PROPERTIES".into(), start_line: 50, end_line: 60, parent_index: None },
-        ];
+            SectionInfo { name: "SYSTEM PROPERTIES".into(), start_line: 50, end_line: 60, parent_index: None }];
         let query_lower = Some("wifi".to_lowercase());
         let filtered: Vec<&SectionInfo> = sections
             .iter()

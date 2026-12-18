@@ -652,8 +652,8 @@ mcp:
         // Verify the actual marketplace.json in the repo is valid
         let json = include_str!("../../../marketplace/marketplace.json");
         let index: MarketplaceIndex = serde_json::from_str(json).expect("bundled marketplace.json should parse");
-        assert!(index.processors.len() > 0, "should have processors");
-        assert!(index.packs.len() > 0, "should have packs");
+        assert!(!index.processors.is_empty(), "should have processors");
+        assert!(!index.packs.is_empty(), "should have packs");
         // Verify all pack processor_ids reference existing processor IDs
         let proc_ids: std::collections::HashSet<&str> = index.processors.iter().map(|p| p.id.as_str()).collect();
         for pack in &index.packs {

@@ -53,7 +53,7 @@ fn sanitize_serial(serial: &str) -> String {
 /// Degrades to `(0, empty)` on I/O error — still deterministic for that input.
 fn read_len_and_prefix(path: &Path) -> (u64, Vec<u8>) {
     use std::io::Read;
-    let file_len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let file_len = std::fs::metadata(path).map_or(0, |m| m.len());
     let prefix = match std::fs::File::open(path) {
         Ok(mut f) => {
             let mut buf = vec![0u8; FILE_PREFIX_BYTES];

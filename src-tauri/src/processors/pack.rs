@@ -200,7 +200,7 @@ processors:
 
         // Write a valid pack file
         let mut f = std::fs::File::create(dir.join("test-pack.pack.yaml")).unwrap();
-        write!(f, "{}", VALID_YAML).unwrap();
+        write!(f, "{VALID_YAML}").unwrap();
 
         // Write a non-pack YAML (should be ignored)
         let mut f2 = std::fs::File::create(dir.join("not-a-pack.yaml")).unwrap();
@@ -225,7 +225,7 @@ processors:
             return; // Skip if not in project root
         }
         let packs = load_packs_from_dir(&pack_dir);
-        assert!(packs.len() > 0, "should find pack YAMLs in marketplace/packs/");
+        assert!(!packs.is_empty(), "should find pack YAMLs in marketplace/packs/");
         for pack in &packs {
             assert!(!pack.name.is_empty(), "pack '{}' has empty name", pack.id);
             assert!(!pack.processors.is_empty(), "pack '{}' has no processors", pack.id);

@@ -1648,8 +1648,8 @@ transforms:
         ctx.state().session_pipeline_meta.lock().unwrap().insert(
             session_id.to_string(),
             SessionMeta {
-                active_processor_ids: active.iter().map(|s| s.to_string()).collect(),
-                disabled_processor_ids: disabled.iter().map(|s| s.to_string()).collect(),
+                active_processor_ids: active.iter().map(|s| (*s).to_string()).collect(),
+                disabled_processor_ids: disabled.iter().map(|s| (*s).to_string()).collect(),
             },
         );
     }

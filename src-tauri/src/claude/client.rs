@@ -90,10 +90,7 @@ pub struct ClaudeStreamEvent {
 /// (which corrupts any character split across a chunk boundary into U+FFFD).
 fn drain_complete_lines(buf: &mut Vec<u8>) -> Vec<String> {
     let mut lines = Vec::new();
-    loop {
-        let Some(pos) = buf.iter().position(|&b| b == b'\n') else {
-            break;
-        };
+    while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
         let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
         let decoded = String::from_utf8_lossy(&line_bytes).into_owned();
         lines.push(decoded.trim_end_matches(['\n', '\r']).to_string());

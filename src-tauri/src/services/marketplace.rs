@@ -990,7 +990,7 @@ pub async fn update_all_from_source(ctx: &ServiceCtx, source_name: &str) -> Resu
             Ok(def) => results.push(UpdateResult {
                 processor_id: qid,
                 old_version: inst_ver.clone(),
-                new_version: def.meta.version.clone(),
+                new_version: def.meta.version,
                 success: true,
                 error: None,
             }),

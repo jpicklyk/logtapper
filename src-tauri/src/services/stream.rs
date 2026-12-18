@@ -1404,7 +1404,7 @@ fn apply_line_transformers(
         if keep {
             if *ctx.message != pl.view_line.message {
                 let prefix_len = pl.view_line.raw.len().saturating_sub(pl.view_line.message.len());
-                pl.view_line.raw = format!("{}{}", &pl.view_line.raw[..prefix_len], &ctx.message);
+                pl.view_line.raw = format!("{}{}", &pl.view_line.raw[..prefix_len], ctx.message);
                 pl.view_line.message = ctx.message.to_string();
                 pii_modified = true; // mark so reporters see the transformed version
             }
@@ -1691,7 +1691,7 @@ fn flush_batch(
             return;
         };
 
-        for (pl, meta) in parsed.iter().zip(metas.into_iter()) {
+        for (pl, meta) in parsed.iter().zip(metas) {
             stream.add_bytes((pl.raw.len() + 1) as u64);
             stream.push_raw_line(pl.raw.clone());
             stream.maybe_set_first_ts(pl.meta.timestamp);
@@ -2368,7 +2368,7 @@ schema:
     }
 
     /// Race (a): `update_transformers` drops the in-chain `__pii_anonymizer`
-    /// + bumps the epoch while a batch is in flight. The batch's stale
+    /// and bumps the epoch while a batch is in flight. The batch's stale
     /// transformer state must NOT resurrect it (which would silently keep
     /// rewriting lines with a transformer the user removed). The anonymizer
     /// is an ordinary transformer on this path — the dedicated per-stream
@@ -2727,13 +2727,13 @@ schema:
         flush_batch(vec![logcat_line("one")], "s1", "s1-src", &ctx, 1000, &stream_sink);
         flush_batch(vec![logcat_line("two")], "s1", "s1-src", &ctx, 1000, &stream_sink);
 
-        let excluded_events: Vec<_> = stream_sink
+        let excluded_events = stream_sink
             .events_named("sink")
             .into_iter()
             .filter(|e| e.payload["event"] == "processorsExcluded")
-            .collect();
+            .count();
         assert_eq!(
-            excluded_events.len(),
+            excluded_events,
             1,
             "an unchanged exclusion set across batches must be announced only once"
         );

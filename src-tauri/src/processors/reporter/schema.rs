@@ -768,8 +768,8 @@ pipeline:
             FilterRule::TagMatch { tags: vec!["test".to_string()], tag_set: Vec::new() },
             FilterRule::SectionIs { section: "SYSTEM LOG".to_string() },
         ];
-        let mut sorted = rules.clone();
-        sorted.sort_by_key(|r| r.cost_rank());
+        let mut sorted = rules;
+        sorted.sort_by_key(super::FilterRule::cost_rank);
         // SourceTypeIs (0) should be first, SectionIs (1) second
         assert!(matches!(sorted[0], FilterRule::SourceTypeIs { .. }));
         assert!(matches!(sorted[1], FilterRule::SectionIs { .. }));

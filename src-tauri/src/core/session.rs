@@ -1822,8 +1822,7 @@ mod tests {
             let ms = (i * 7) % 1000;
             let tid = 1000 + (i % 10);
             out.push_str(&format!(
-                "{:02}-{:02} {:02}:{:02}:{:02}.{:03}  1000  {} I TestTag: message {}\n",
-                mm, dd, hh, mi, ss, ms, tid, i
+                "{mm:02}-{dd:02} {hh:02}:{mi:02}:{ss:02}.{ms:03}  1000  {tid} I TestTag: message {i}\n"
             ));
         }
         out.into_bytes()
@@ -1936,11 +1935,10 @@ mod tests {
 
         for i in 0..line_count(&idx) {
             let content = extract_line(&data, &idx, i);
-            let expected_suffix = format!("message {}", i);
+            let expected_suffix = format!("message {i}");
             assert!(
                 content.contains(&expected_suffix),
-                "line {} content '{}' should contain '{}'",
-                i, content, expected_suffix
+                "line {i} content '{content}' should contain '{expected_suffix}'"
             );
         }
     }
@@ -1950,8 +1948,7 @@ mod tests {
         let mut data = String::new();
         for i in 0..3 {
             data.push_str(&format!(
-                "01-01 12:00:0{}.000  1000  1001 I TestTag: msg {}\r\n",
-                i, i
+                "01-01 12:00:0{i}.000  1000  1001 I TestTag: msg {i}\r\n"
             ));
         }
         let bytes = data.into_bytes();
@@ -2040,12 +2037,12 @@ mod tests {
         for i in 0..line_count(&ref_idx) {
             let ref_content = extract_line(&data, &ref_idx, i);
             let combined_content = extract_line(&data, &combined_offsets, i);
-            assert_eq!(combined_content, ref_content, "line {} content mismatch", i);
+            assert_eq!(combined_content, ref_content, "line {i} content mismatch");
         }
         for i in 0..ref_meta.len() {
             assert_eq!(
                 combined_meta[i].timestamp, ref_meta[i].timestamp,
-                "line {} timestamp mismatch", i
+                "line {i} timestamp mismatch"
             );
         }
     }
@@ -2079,7 +2076,7 @@ mod tests {
         for i in 0..line_count(&ref_idx) {
             let ref_content = extract_line(&data, &ref_idx, i);
             let combined_content = extract_line(&data, &combined_offsets, i);
-            assert_eq!(combined_content, ref_content, "line {} content mismatch", i);
+            assert_eq!(combined_content, ref_content, "line {i} content mismatch");
         }
     }
 
@@ -2141,17 +2138,17 @@ mod tests {
 
         for i in 0..source.total_lines() {
             let line = source.raw_line(i);
-            assert!(line.is_some(), "raw_line({}) should return Some after extend", i);
+            assert!(line.is_some(), "raw_line({i}) should return Some after extend");
             let text = line.unwrap();
-            let expected = format!("message {}", i);
+            let expected = format!("message {i}");
             assert!(
                 text.contains(&expected),
-                "raw_line({}) = '{}' should contain '{}'", i, text, expected
+                "raw_line({i}) = '{text}' should contain '{expected}'"
             );
         }
 
         for i in 0..source.total_lines() {
-            assert!(source.meta_at(i).is_some(), "meta_at({}) should return Some after extend", i);
+            assert!(source.meta_at(i).is_some(), "meta_at({i}) should return Some after extend");
         }
     }
 
@@ -2175,11 +2172,10 @@ mod tests {
 
         for i in 0..line_count(&combined_offsets) {
             let content = extract_line(&data, &combined_offsets, i);
-            let expected = format!("message {}", i);
+            let expected = format!("message {i}");
             assert!(
                 content.contains(&expected),
-                "line {} content '{}' should contain '{}'",
-                i, content, expected
+                "line {i} content '{content}' should contain '{expected}'"
             );
         }
     }
@@ -2195,10 +2191,10 @@ mod tests {
 
         let remaining = &data[consumed..];
         let (mut ext_idx, mut ext_meta, _, _) = bpli(remaining, &parser, remaining.len() + 100);
-        for offset in ext_idx.iter_mut() {
+        for offset in &mut ext_idx {
             *offset += consumed as u64;
         }
-        for m in ext_meta.iter_mut() {
+        for m in &mut ext_meta {
             m.byte_offset += consumed;
         }
 
@@ -2241,8 +2237,7 @@ mod tests {
         assert_eq!(line_count(&idx), 3, "should index lines 0, 1, 2 (scan past mid-line)");
         assert!(
             consumed > mid_line2,
-            "bytes_consumed {} should be past mid_line2 {}",
-            consumed, mid_line2
+            "bytes_consumed {consumed} should be past mid_line2 {mid_line2}"
         );
     }
 
@@ -2322,7 +2317,7 @@ mod tests {
         // Push lines with different levels
         let levels = [LogLevel::Info, LogLevel::Error, LogLevel::Info, LogLevel::Warn, LogLevel::Info];
         for (i, &level) in levels.iter().enumerate() {
-            src.push_raw_line(format!("line {}", i));
+            src.push_raw_line(format!("line {i}"));
             src.push_meta(LineMeta {
                 level,
                 tag_id: 0,
@@ -2434,7 +2429,7 @@ mod tests {
             std::env::temp_dir(),
         );
         for i in 0..n {
-            let line = format!("line {}", i);
+            let line = format!("line {i}");
             src.push_raw_line(line);
             src.push_meta(LineMeta {
                 level: LogLevel::Info,
@@ -2463,12 +2458,12 @@ mod tests {
         // Spilled lines should be readable
         for i in 0..5 {
             let line = src.raw_line(i);
-            assert!(line.is_some(), "spilled line {} should be readable", i);
+            assert!(line.is_some(), "spilled line {i} should be readable");
         }
         // Retained lines should be readable
         for i in 5..10 {
             let line = src.raw_line(i);
-            assert!(line.is_some(), "retained line {} should be readable", i);
+            assert!(line.is_some(), "retained line {i} should be readable");
         }
         // Out of range
         assert!(src.raw_line(10).is_none());
@@ -2482,12 +2477,11 @@ mod tests {
         for i in 0..10 {
             let content = src
                 .raw_line(i)
-                .unwrap_or_else(|| panic!("line {} should exist", i));
+                .unwrap_or_else(|| panic!("line {i} should exist"));
             assert_eq!(
                 &*content,
-                &format!("line {}", i),
-                "line {} content mismatch",
-                i
+                &format!("line {i}"),
+                "line {i} content mismatch"
             );
         }
     }
@@ -2501,8 +2495,7 @@ mod tests {
             let meta = src.meta_at(i);
             assert!(
                 meta.is_some(),
-                "meta_at({}) should be available even for evicted lines",
-                i
+                "meta_at({i}) should be available even for evicted lines"
             );
             assert_eq!(meta.unwrap().timestamp, i as i64);
         }
@@ -2546,7 +2539,7 @@ mod tests {
         let lines: Vec<&str> = content.lines().collect();
         assert_eq!(lines.len(), 15);
         for (i, line) in lines.iter().enumerate() {
-            assert_eq!(*line, format!("line {}", i), "output line {} mismatch", i);
+            assert_eq!(*line, format!("line {i}"), "output line {} mismatch", i);
         }
 
         let _ = std::fs::remove_file(&output);
@@ -2857,12 +2850,9 @@ mod tests {
         use std::io::BufRead;
 
         let path = "D:\\Users\\Jeff\\Downloads\\samsung_dumpstate\\samsung_dumpstate\\dumpState_S916U1UES7EZA1_B2BF_202603171919.log";
-        let file = match std::fs::File::open(path) {
-            Ok(f) => f,
-            Err(_) => {
-                eprintln!("skipping build_section_index_indexes_kernel_log_in_real_samsung_dumpstate_sample: fixture not present at {path}");
-                return;
-            }
+        let Ok(file) = std::fs::File::open(path) else {
+            eprintln!("skipping build_section_index_indexes_kernel_log_in_real_samsung_dumpstate_sample: fixture not present at {path}");
+            return;
         };
 
         // The reported failure sits around line 318564-318565 (1-indexed) and
@@ -2878,7 +2868,7 @@ mod tests {
             .collect();
         assert!(!lines.is_empty(), "expected to read a window of lines from the fixture");
 
-        let line_refs: Vec<&str> = lines.iter().map(|s| s.as_str()).collect();
+        let line_refs: Vec<&str> = lines.iter().map(std::string::String::as_str).collect();
         let (data, line_index, meta, interner) = classify_lines_for_sections(&line_refs);
 
         let sections = build_section_index(&meta, &SourceType::Bugreport, &interner, &data, &line_index);
@@ -2970,7 +2960,7 @@ mod tests {
         session
             .add_zip_source(raw.to_vec(), "z".to_string(), "z.log".to_string())
             .unwrap();
-        let boxed: &Box<dyn LogSource> = session.source.as_ref().unwrap();
+        let boxed: &dyn LogSource = session.source.as_deref().unwrap();
         assert!(boxed.as_any().downcast_ref::<ZipLogSource>().is_some());
         assert!(boxed.as_any().downcast_ref::<FileLogSource>().is_none());
         assert!(boxed.as_any().downcast_ref::<StreamLogSource>().is_none());

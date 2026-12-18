@@ -130,7 +130,7 @@ pub struct McpHttpInfo {
 }
 
 fn current_port(state: &AppState) -> u16 {
-    lock_or_err(&state.mcp_http_port, "mcp_http_port").map(|p| *p).unwrap_or(MCP_HTTP_PORT)
+    lock_or_err(&state.mcp_http_port, "mcp_http_port").map_or(MCP_HTTP_PORT, |p| *p)
 }
 
 fn record_error(state: &AppState, message: Option<String>) {
@@ -790,8 +790,7 @@ mod tests {
         let alive = std::process::Command::new("kill")
             .args(["-0", &pid.to_string()])
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+            .is_ok_and(|s| s.success());
         assert!(!alive, "sidecar pid {pid} must be dead after stop_mcp_http_server");
 
         stop_mcp_http_server(&state); // idempotent

@@ -745,15 +745,13 @@ mod tests {
 
     #[test]
     fn criteria_needs_pid_false_when_empty_list() {
-        let mut c = FilterCriteria::default();
-        c.pids = Some(vec![]);
+        let c = FilterCriteria { pids: Some(vec![]), ..Default::default() };
         assert!(!criteria_needs_pid(&c));
     }
 
     #[test]
     fn criteria_needs_pid_true_when_pids_configured() {
-        let mut c = FilterCriteria::default();
-        c.pids = Some(vec![1234]);
+        let c = FilterCriteria { pids: Some(vec![1234]), ..Default::default() };
         assert!(criteria_needs_pid(&c));
     }
 
@@ -837,9 +835,11 @@ mod tests {
 
     #[test]
     fn pid_criterion_present_still_filters_by_pid() {
-        let mut c = FilterCriteria::default();
-        c.text_search = Some("crash".to_string());
-        c.pids = Some(vec![1234]);
+        let c = FilterCriteria {
+            text_search: Some("crash".to_string()),
+            pids: Some(vec![1234]),
+            ..Default::default()
+        };
         assert!(criteria_needs_pid(&c));
         let needles = c.precompute_needles();
 
@@ -853,8 +853,7 @@ mod tests {
 
     #[test]
     fn no_pid_criterion_matches_regardless_of_pid_value() {
-        let mut c = FilterCriteria::default();
-        c.text_search = Some("crash".to_string());
+        let c = FilterCriteria { text_search: Some("crash".to_string()), ..Default::default() };
         assert!(!criteria_needs_pid(&c));
         let needles = c.precompute_needles();
 

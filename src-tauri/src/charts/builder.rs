@@ -284,7 +284,7 @@ fn build_histogram_series(
         .into_iter()
         .enumerate()
         .map(|(i, count)| DataPoint {
-            x: min + bin_width * (i as f64 + 0.5),
+            x: bin_width.mul_add(i as f64 + 0.5, min),
             y: count as f64,
             label: None,
             timeline_pos: None,

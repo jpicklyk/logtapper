@@ -472,7 +472,7 @@ mod tests {
     use serde_json::json;
 
     fn fields(pairs: &[(&str, serde_json::Value)]) -> HashMap<String, Value> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+        pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect()
     }
 
     // --- Condition parsing and evaluation ---

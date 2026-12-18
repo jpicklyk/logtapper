@@ -285,7 +285,7 @@ pub fn recent_events(
         }
     }
 
-    all.sort_by(|a, b| b.transition.line_num.cmp(&a.transition.line_num));
+    all.sort_by_key(|t| std::cmp::Reverse(t.transition.line_num));
     all.truncate(limit);
     Ok(all)
 }

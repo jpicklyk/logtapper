@@ -352,7 +352,7 @@ mod tests {
     #[test]
     fn parse_time_hms_basic() {
         let ns = parse_time_hms("01:02:03.456");
-        let expected = (1 * 3600 + 2 * 60 + 3) * 1_000_000_000i64 + 456 * 1_000_000;
+        let expected = (3600 + 2 * 60 + 3) * 1_000_000_000i64 + 456 * 1_000_000;
         assert_eq!(ns, expected);
     }
 

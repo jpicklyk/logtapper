@@ -534,7 +534,7 @@ mod tests {
             .iter()
             .map(|l| anonymize_session_text(&per_line_state, "s", l))
             .collect();
-        let mut batch = lines.clone();
+        let mut batch = lines;
         anonymize_session_lines(&batch_state, "s", &mut batch);
         assert_eq!(batch, expected);
         assert!(!batch.iter().any(|l| l.contains("@example")), "{batch:?}");

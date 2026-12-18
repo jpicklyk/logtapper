@@ -318,7 +318,7 @@ fn open_lts_file(ctx: &ServiceCtx, lts_path: &str) -> Result<Vec<LoadResult>, Se
 
     close_stale_sessions(ctx, lts_path)?;
 
-    let file_size = path_obj.metadata().map(|m| m.len()).unwrap_or(0);
+    let file_size = path_obj.metadata().map_or(0, |m| m.len());
 
     let crate::workspace::lts::LtsData { sessions, processor_manifest, processor_yamls, editor_tabs, .. } = lts;
 
@@ -909,7 +909,7 @@ pub fn list(ctx: &ServiceCtx) -> Result<SessionsOverview, ServiceError> {
     let state = ctx.state();
 
     let focused_session_id: Option<String> =
-        state.focused_session.lock().map(|f| f.clone()).unwrap_or(None);
+        state.focused_session.lock().map_or(None, |f| f.clone());
 
     let sessions: Vec<SessionListEntry> = {
         let sessions_map = lock_svc(&state.sessions, "sessions")?;
@@ -987,7 +987,7 @@ pub fn bridge_status(ctx: &ServiceCtx) -> Result<BridgeStatus, ServiceError> {
 /// verbatim from `commands::session::get_mcp_status`.
 pub fn mcp_status(ctx: &ServiceCtx) -> crate::commands::session::McpStatus {
     let state = ctx.state();
-    let port = state.mcp_bridge_port.lock().map(|p| *p).unwrap_or(None);
+    let port = state.mcp_bridge_port.lock().map_or(None, |p| *p);
     let idle_secs = state
         .mcp_last_activity
         .lock()
@@ -1056,7 +1056,7 @@ pub fn metadata(
             count,
         })
         .collect();
-    top_tags.sort_by(|a, b| b.count.cmp(&a.count));
+    top_tags.sort_by_key(|t| std::cmp::Reverse(t.count));
     top_tags.truncate(50);
 
     Ok(crate::commands::session::SessionMetadata {
