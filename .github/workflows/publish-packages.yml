@@ -21,9 +21,9 @@ on:
         description: "Version without the v"
         required: true
 
-# Normalised to the tag form so a dispatch re-run of 0.14.0 shares a group with the
-# release run for v0.14.0 instead of pushing alongside it.
-concurrency: publish-packages-${{ github.event.release.tag_name || format('v{0}', inputs.version) }}
+# Normalised to the tag form so a dispatch re-run of 0.14.0 (or v0.14.0) shares a
+# group with the release run for v0.14.0 instead of pushing alongside it.
+concurrency: publish-packages-${{ github.event.release.tag_name || (startsWith(inputs.version, 'v') && inputs.version) || format('v{0}', inputs.version) }}
 
 permissions:
   contents: read
@@ -42,7 +42,13 @@ jobs:
         shell: bash
         env:
           RAW: ${{ inputs.version || github.event.release.tag_name }}
-        run: echo "version=${RAW#v}" >> "$GITHUB_OUTPUT"
+        run: |
+          version="${RAW#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "not a release version: $RAW" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   homebrew:
     needs: resolve-version
@@ -137,12 +143,39 @@ jobs:
           fi
 
   winget:
-    needs: resolve-version
+    # Waits for the Chocolatey install test: it exercises the same NSIS installer
+    # that the winget manifest points at.
+    needs: [resolve-version, chocolatey-verify]
     runs-on: windows-latest
     env:
       VERSION: ${{ needs.resolve-version.outputs.version }}
     steps:
+      # A dispatch re-run (say, to fix the cask) runs every job again, and
+      # `wingetcreate update --submit` would open a second winget-pkgs PR for a
+      # version that is already merged or under review.
+      - name: Check winget-pkgs for this version
+        id: existing
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "repos/microsoft/winget-pkgs/contents/manifests/j/jpicklyk/LogTapper/$env:VERSION" --silent 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Output "jpicklyk.LogTapper $env:VERSION is already in winget-pkgs; skipping"
+            "skip=true" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          $query = "repo:microsoft/winget-pkgs is:pr is:open in:title `"jpicklyk.LogTapper version $env:VERSION`""
+          $open = gh api -X GET search/issues -f "q=$query" --jq '.total_count'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ([int]$open -gt 0) {
+            Write-Output "a winget-pkgs PR for jpicklyk.LogTapper $env:VERSION is already open; skipping"
+            "skip=true" >> $env:GITHUB_OUTPUT
+          }
+          exit 0
+
       - name: Download wingetcreate
+        if: steps.existing.outputs.skip != 'true'
         shell: pwsh
         # Pinned release and hash: this binary runs with WINGET_PAT.
         env:
@@ -157,6 +190,7 @@ jobs:
           }
 
       - name: Update and submit the winget manifest
+        if: steps.existing.outputs.skip != 'true'
         shell: pwsh
         # Classic PAT with `public_repo` — wingetcreate forks microsoft/winget-pkgs under
         # the token's account and opens the PR from there; fine-grained tokens aren't
