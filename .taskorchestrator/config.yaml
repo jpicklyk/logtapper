@@ -2,177 +2,210 @@ project:
   rootId: "9adc7633-4cab-4acf-a789-739a6747d8df"
   name: "LogTapper"
 
-work_item_schemas:
+extensions:
+  claude-code:
+    steering: workflow
+    plan_approval: dispatch
+    template: {name: software-delivery, version: 1, variant: engineering-skills}
 
-  feature:
-    lifecycle: auto
-    notes:
-      - key: requirements
-        role: queue
-        required: true
-        description: "Problem statement, acceptance criteria, and non-goals."
-        guidance: "Consult .claude/skills/spec-framework/ for the full guide. State the problem with quantified impact. List 2-5 testable acceptance criteria. Name at least one non-goal (a reasonable expectation you deliberately exclude)."
-        skill: "spec-framework"
+decision_classes:
+  acceptance:
+    answerers: director-or-human
+    severity: high
+    freeform: true
 
-      - key: design
-        role: queue
-        required: true
-        description: "Approach, alternatives considered, affected modules."
-        guidance: "Consult .claude/skills/spec-framework/ for the full guide. Describe the proposed approach and which layers it touches (Rust backend, frontend modules, MCP bridge). List 2+ real alternatives with specific trade-offs explaining why each was rejected. Identify affected files and check cross-cutting concerns (concurrency, StrictMode, frontend isolation, pre-filter). Any external API, method, trait, crate or npm package named in this note must be verified to exist in the version this project actually uses — grep the vendored source under ~/.cargo/registry/src or node_modules, or the lockfile — and the note must say where it was verified. Do not infer an API's existence from documentation, a sibling package's typical stack, or a transitive dependency's reputation."
-        skill: "spec-framework"
+# The orchestrator writes each feature's design note, so it carries the API-verification rule.
+orchestrator:
+  rules: [check-remote-first, orchestration-discipline, closure-notes, feature-closure, verify-external-apis]
 
-      - key: implementation-notes
-        role: work
-        required: true
-        description: "Decisions, deviations from design, surprises."
-        guidance: "Document key decisions made during implementation that weren't in the design. Note any deviations from the plan and why. Record surprises, wrong turns, and reusable patterns discovered. This is not a git log — explain the why, not the what. Target 500 tokens (~2,000 chars). Lead with the decisions and deviations; one line per finding, not a walkthrough. Verbatim artifacts — full test output, diffs, per-finding evidence — belong in a file passed as bodyFromFile, not inline. If the note must run long, say why in its first line."
+# session-tracked, delegated and reviewed come from the server's own config, unchanged.
+# Only the per-story opt-ins are declared here; each is chosen at breakdown, with its reason
+# recorded in the feature's work-breakdown.
+traits:
 
-      - key: test-results
-        role: work
-        required: true
-        description: "Test pass/fail counts, new tests added, manual verification."
-        guidance: "Report cargo test results (count, pass/fail), clippy status, and npm run build status. List any new tests by name. For UI changes, describe manual verification performed. Distinguish pre-existing failures from new ones."
-
-      - key: session-tracking
-        role: work
-        required: true
-        description: "Session context for retrospective."
-        guidance: "Record outcome, files changed, deviations from plan, friction encountered, and test results. This feeds /session-retrospective — focus on what future sessions need to know."
-
-      - key: delegation-metadata
-        role: work
-        required: true
-        description: "Per-dispatch model, isolation, rationale and outcome."
-        guidance: "One entry per dispatch on this item, implementation AND review, in order: model, isolation (inline/worktree), why that model was chosen, outcome, and approximate tokens / tool uses / wall clock. A secondary, re-run or feature-level review dispatch counts as its own entry."
-
-      - key: live-smoke
-        role: work
-        required: true
-        description: "CDP-driven smoke on a production build before merge."
-        guidance: "Drive the built app (not the dev server) over CDP and walk the user-visible path each acceptance criterion claims. Record what was exercised, what passed, and anything observed but out of scope. If a smoke was deliberately skipped, say why here - the note is required, a skip is not."
-
-      - key: review-checklist
-        role: review
-        required: true
-        description: "Structured review — plan alignment, test quality, simplification."
-        guidance: "Run the review-quality framework. Verify all acceptance criteria from the requirements note are met in code. Check test substance against the test strategy — flag tautological assertions, mock-only tests, or missing edge cases. Two negative examples to flag: (a) a test asserting a narrow helper does not call something it structurally cannot call; (b) a test that reimplements the unit-under-test's own logic against a mock instead of exercising the real component. Run /simplify on changed files and document findings. Verdict: pass, fail (with blocking issues list), or pass-with-observations. Target 500 tokens (~2,000 chars). Lead with the decisions and deviations; one line per finding, not a walkthrough. Verbatim artifacts — full test output, diffs, per-finding evidence — belong in a file passed as bodyFromFile, not inline. If the note must run long, say why in its first line."
-
-  feature-task:
-    lifecycle: auto
+  planned:
+    description: "Adds a planner seat and a technical task scope to a story."
+    applies_when: "the story's acceptance criteria cannot be written well without reading the code."
+    seats:
+      - name: planner
+        phase: queue
+        model: opus
+        effort: medium
+        skills: [task-orchestrator-engineering:planning-standards, task-orchestrator-engineering:designing-modules]
+        rules: [check-remote-first, planning-sweeps, review-cited-claims, verify-external-apis, interaction-surface, seat-conduct]
     notes:
       - key: task-scope
         role: queue
         required: true
-        description: "What to build — target files, acceptance criteria, constraints."
-        guidance: "Define the narrow scope. Include: what to build, target files, acceptance criteria, constraints. The parent feature spec covers the 'why' — don't repeat it here. Map the interaction surface: list every existing code path that reads or writes state you will touch (effects, callbacks, reset/cleanup paths, callers with different parameter combinations). The implementation must account for all of them."
+        seat: planner
+        description: "Technical plan for the story, against its acceptance-criteria."
+        guidance: "Written after reading the code; never restate the criteria. Target files, approach, constraints and dependencies on other stories, then a `Surface:` line. A criterion the code shows cannot be met or tested as written goes under `Criteria issues:` with the evidence."
 
-      - key: implementation-notes
-        role: work
-        required: true
-        description: "Context handoff — deviations, surprises, decisions affecting dependent work."
-        guidance: "Document decisions not in the task scope. Focus on what downstream agents or the next session needs to know. Target 500 tokens (~2,000 chars). Lead with the decisions and deviations; one line per finding, not a walkthrough. Verbatim artifacts — full test output, diffs, per-finding evidence — belong in a file passed as bodyFromFile, not inline. If the note must run long, say why in its first line."
-
-      - key: session-tracking
-        role: work
-        required: true
-        description: "Session context for retrospective."
-        guidance: "Record outcome, files changed, deviations, friction, test results."
-
+  story-review:
+    description: "Adds a reviewer seat and a review phase to a story."
+    applies_when: "a later story builds on this one and its risk justifies an independent check before that story is built; or the story touches a security invariant in CLAUDE.md."
+    seats:
+      - name: reviewer
+        phase: review
+        model: opus
+        effort: medium
+        skills: [task-orchestrator-engineering:review-method]
+        rules: [review-scoping, review-cited-claims, test-substance, seat-conduct]
+    notes:
       - key: review-checklist
         role: review
         required: true
-        description: "Task-level quality gate — scope alignment and test coverage."
-        guidance: "Verify scope alignment, test coverage, no unintended side effects. Two negative examples to flag: (a) a test asserting a narrow helper does not call something it structurally cannot call; (b) a test that reimplements the unit-under-test's own logic against a mock instead of exercising the real component. No /simplify here — that happens at the parent feature level."
+        seat: reviewer
+        purpose: findings-register
+        maxLength: 4000
+        description: "The story's own review: its acceptance criteria and test coverage."
+        guidance: "Each finding once, tagged spec or standards. One `AC n: met (<test>)` line per line of acceptance-criteria. Finding ids and the closing `Verdict:` line follow the findings-register grammar."
 
-  bug-fix:
+work_item_schemas:
+
+  # A feature: planned once with the user, broken into stories, reviewed once as a whole after
+  # its stories merge, smoke-tested on a production build, then accepted by the user.
+  feature:
     lifecycle: auto
+    default_traits: [delegated, session-tracked, reviewed]
+    seats:
+      - name: reviewer
+        phase: review
+        model: opus
+        effort: medium
+        skills: [task-orchestrator-engineering:review-method, task-orchestrator-engineering:feature-review]
+        rules: [review-scoping, review-cited-claims, test-substance, seat-conduct]
     notes:
-      - key: reproduction-steps
+      - key: feature-summary
         role: queue
         required: true
-        description: "Step-by-step reproduction with expected vs actual result."
-        guidance: "Include the exact steps or tool call that triggers the bug. State expected output and actual output. Note environment details if relevant (Windows/MSYS2 gotchas, StrictMode double-mount, etc.)."
-
-      - key: root-cause
+        seat: orchestrator
+        purpose: goal
+        skill: "spec-framework"
+        description: "The problem, the goal and the non-goals."
+        guidance: "The problem with its quantified impact, the goal in two or three sentences, and at least one non-goal. Acceptance criteria live on each story, not here."
+      - key: design
         role: queue
         required: true
-        description: "Why it happens — file, line, and condition."
-        guidance: "Identify the specific file and function. Explain the condition that triggers it. Reference CLAUDE.md gotchas if applicable (Rhai scripting, pre-filter, LineContext Arc<str>, etc.). Map the interaction surface: list every code path that reads or writes the affected state (effects, callbacks, reset/cleanup paths, external callers with different parameter combinations). The fix must account for all of them, not just the direct call path. Any external API, method, trait, crate or npm package named in this note must be verified to exist in the version this project actually uses — grep the vendored source under ~/.cargo/registry/src or node_modules, or the lockfile — and the note must say where it was verified. Do not infer an API's existence from documentation, a sibling package's typical stack, or a transitive dependency's reputation."
-
-      - key: fix-summary
+        seat: orchestrator
+        skill: "spec-framework"
+        description: "Approach, real alternatives and the layers touched."
+        guidance: "The approach and the layers it touches (Rust backend, src-solid, src-shared, MCP bridge); two or more real alternatives with the trade-off that rejected each; which CLAUDE.md security invariants it touches, or `none`."
+      - key: work-breakdown
+        role: queue
+        required: true
+        seat: orchestrator
+        skill: "task-orchestrator-engineering:decomposing-work"
+        description: "The cut of the feature into stories, with their dependencies."
+        guidance: "`Items:` one line per child: a label, its type, its scope in one line, and its opt-in traits with their reason, as `traits: planned (<why>), story-review (<why>)` or `traits: none`. `Edges:` one line per dependency, `A -> B: <reason>`, or `none`."
+      - key: implementation-notes
         role: work
         required: true
-        description: "What was changed and which files were modified."
-        guidance: "List each file changed and summarize the change. Note if the fix required changes beyond the root cause location (e.g., callers, tests, types)."
-
-      - key: test-verification
-        role: work
-        required: true
-        description: "How the fix was verified and test results after fix."
-        guidance: "Run tests and report results. Note if a new test was added to cover the fix. For UI bugs, describe manual verification performed."
-
-      - key: session-tracking
-        role: work
-        required: true
-        description: "Session context for retrospective."
-        guidance: "Record outcome, files changed, deviations from plan, friction encountered, and test results. This feeds /session-retrospective -- focus on what future sessions need to know."
-
+        seat: orchestrator
+        maxLength: 3000
+        description: "Cross-child record: decisions, merges, carry-ins and deferrals no child's notes hold."
+        guidance: "Only `Decisions:`, `Merges:`, `Carry-ins:` and `Deferred:`, each omitted when empty; never the children's commits, files, test counts or findings. With nothing to record, the whole body is `No cross-child decisions; each child's notes stand alone.`"
       - key: live-smoke
         role: work
         required: true
-        description: "CDP-driven smoke on a production build before merge."
-        guidance: "Drive the built app (not the dev server) over CDP and walk the user-visible path each acceptance criterion claims. Record what was exercised, what passed, and anything observed but out of scope. If a smoke was deliberately skipped, say why here - the note is required, a skip is not."
-
-      - key: review-summary
+        seat: orchestrator
+        skill: "live-smoke"
+        description: "Smoke of the merged feature on a production build."
+        guidance: "What was exercised against each story's acceptance criteria, what passed, and anything seen out of scope; or the reason for a skip."
+      - key: acceptance
         role: review
         required: true
-        description: "Review the fix — root cause addressed, regression coverage, no side effects."
-        guidance: "Run the review-quality framework. Verify the fix addresses the root cause identified in the root-cause note, not just the symptom. Check that test-verification covers the exact failure scenario from reproduction-steps. Look for unintended side effects in adjacent code paths. Run /simplify on changed files. Verdict: pass, fail (with blocking issues list), or pass-with-observations. Target 500 tokens (~2,000 chars). Lead with the decisions and deviations; one line per finding, not a walkthrough. Verbatim artifacts — full test output, diffs, per-finding evidence — belong in a file passed as bodyFromFile, not inline. If the note must run long, say why in its first line."
+        seat: orchestrator
+        satisfied_by: {decision_class: acceptance, options: [accept], conditional_options: [accept-on-green]}
+        description: "The user's acceptance of the finished feature."
+        guidance: "Filled only by an answered acceptance decision; writing a body does not satisfy it."
 
-  container:
-    lifecycle: permanent
-    notes:
-      - key: container-summary
-        role: queue
-        required: false
-        description: "Optional high-level description of what this container organizes."
-        guidance: "Brief description of the container's purpose and scope. Not required — containers exist to group work items, not to carry implementation detail."
-
-  # Matched by the `improvement-proposal` tag (project-scoped proposals live
-  # under this root). Declared so those items resolve here rather than to the
-  # `default` schema below, whose work-phase notes they never carry.
-  improvement-proposal:
+  # A story: a child of a feature, built, tested and self-reviewed by one seat; its feature's
+  # review checks it. `planned` and `story-review` add a planner or a reviewer per item.
+  feature-task:
     lifecycle: auto
+    default_traits: [delegated, session-tracked]
+    seats:
+      - name: implementer
+        phase: work
+        enters: true
+        model: sonnet
+        effort: medium
+        skills: [task-orchestrator-engineering:implementation-standards, task-orchestrator-engineering:self-review]
+        rules: [closure-notes, commit-message, interaction-surface, seat-conduct]
     notes:
-      - key: proposal
+      - key: acceptance-criteria
         role: queue
-        required: false
-        description: "The proposed change, its scope (global or project), and the trend that graduated it."
-
-      - key: adoption-decision
+        required: true
+        seat: orchestrator
+        description: "The story's acceptance criteria, numbered AC n, written at breakdown."
+        guidance: "One numbered line per criterion, `AC n: <criterion>`, each an observable result a test or a named command can show, never an activity. Then a `Files:` line and, when known without reading the code, a `Surface:` line."
+      - key: implementation-notes
         role: work
         required: true
-        description: "accepted / rejected / deferred, with rationale and where the change was applied or tracked."
+        seat: implementer
+        maxLength: 3000
+        description: "Tests per acceptance criterion, the self-review and what the diff does not show."
+        guidance: "Open with `Tests:` (one entry per criterion, `AC n -> <test>` or `AC n -> not tested: <why>`), `Self-review: <what it covered>` and `Verified: <command> green at <sha>`. Then only `Deviations:`, `Decisions:`, `Not done:` and `Gotchas:`, each omitted when empty, or `No deviations; nothing a reader of the diff would miss.`"
 
-      - key: outcome-verification
-        role: review
+  # A bug: diagnosed from the code by a planner, fixed against a failing test, smoke-tested,
+  # then reviewed.
+  bug-fix:
+    lifecycle: auto
+    default_traits: [delegated, session-tracked, reviewed]
+    seats:
+      - name: planner
+        phase: queue
+        model: opus
+        effort: medium
+        skills: [task-orchestrator-engineering:planning-standards]
+        rules: [check-remote-first, planning-sweeps, review-cited-claims, verify-external-apis, interaction-surface, seat-conduct]
+      - name: implementer
+        phase: work
+        enters: true
+        model: sonnet
+        effort: medium
+        skills: [task-orchestrator-engineering:implementation-standards, task-orchestrator-engineering:self-review]
+        rules: [closure-notes, commit-message, interaction-surface, seat-conduct]
+      - name: reviewer
+        phase: review
+        model: opus
+        effort: medium
+        skills: [task-orchestrator-engineering:review-method]
+        rules: [review-scoping, review-cited-claims, test-substance, seat-conduct]
+    notes:
+      - key: diagnosis
+        role: queue
         required: true
-        description: "Filled by a later retrospective: did the applied change demonstrably help?"
+        seat: planner
+        description: "Reproduction, root cause, surface and fix approach."
+        guidance: "`Repro:` the exact steps or tool call, expected vs actual, and the environment when it matters. `Root cause:` file, function and triggering condition. `Surface:` the paths that read or write the affected state. `Fix:` the approach and the test file that gets the failing test."
+      - key: implementation-notes
+        role: work
+        required: true
+        seat: implementer
+        maxLength: 3000
+        description: "The failing test seen before the fix, and what the diff does not show."
+        guidance: "Open with `Red-first: <command> red at <sha>, <the failing test>` (run before the fix), `Self-review: <what it covered>` and `Verified: <command> green at <sha>`. Then only `Deviations:` (including whether the root cause matched the diagnosis), `Decisions:`, `Not done:` and `Gotchas:`, each omitted when empty."
+      - key: live-smoke
+        role: work
+        required: true
+        seat: implementer
+        skill: "live-smoke"
+        description: "Smoke of the fix on a production build before merge."
+        guidance: "What was exercised against the reproduction, what passed, and anything seen out of scope; or the tool call that checked a fix with no user-visible path."
 
-  # Every item with no matching type or tag schema (tech-debt, reference,
-  # ad-hoc). No review phase; the two work notes are what a future session
-  # cannot derive from git.
+  # Every item with no matching type (tech debt, reference, ad hoc). No seats: the orchestrator
+  # works it inline. container, improvement-proposal and the retrospective types come from the
+  # server's own config.
   default:
     lifecycle: auto
+    default_traits: [session-tracked]
     notes:
       - key: implementation-notes
         role: work
         required: true
-        description: "Decisions, deviations, surprises — what a future session cannot derive from git."
-        guidance: "Applies to every item without a matching type or tag schema. Keep it to what the next session needs: why, not what."
-
-      - key: session-tracking
-        role: work
-        required: true
-        description: "Session context for retrospective."
-        guidance: "Record outcome, files changed, deviations from plan, friction encountered, and test results. This feeds /session-retrospective."
+        seat: orchestrator
+        maxLength: 3000
+        description: "Decisions, deviations and traps: what a future session cannot derive from git."
+        guidance: "Only `Deviations:`, `Decisions:`, `Not done:` and `Gotchas:`, each omitted when empty, or `No deviations; nothing a reader of the diff would miss.`"
