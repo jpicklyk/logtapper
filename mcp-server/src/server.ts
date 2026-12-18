@@ -34,12 +34,14 @@
  * different kind of problem and keeps the pre-existing `notRunning()` shape.
  */
 
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, type ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 // The server ships inside the app and nothing else, so its version *is* the
 // app version. mcp-server/package.json carries the Claude Desktop bundle's
 // (relay) version instead — see scripts/build-mcpb.mjs.
 import appPackage from "../../package.json" with { type: "json" };
-import { z } from "zod";
+import { z, type ZodRawShape } from "zod";
+
+import { TOOL_META } from "./tool-meta.ts";
 
 import type {
   Ack,
@@ -301,8 +303,23 @@ export function createServer(): McpServer {
 /** Shared instance for the stdio entrypoint and the in-memory tests. */
 export const server = createServer();
 
-/** Register every LogTapper tool on `server`. */
-export function registerTools(server: McpServer): void {
+/** Register every LogTapper tool on `mcp`. */
+export function registerTools(mcp: McpServer): void {
+  // Every tool below is written as `server.tool(name, description, shape,
+  // handler)`. This shim keeps that shape and adds the title and behaviour
+  // hints from `tool-meta.ts`, so a tool cannot be registered without them.
+  const server = {
+    tool<Shape extends ZodRawShape>(
+      name: string,
+      description: string,
+      inputSchema: Shape,
+      handler: ToolCallback<Shape>,
+    ): void {
+      const meta = TOOL_META[name];
+      if (!meta) throw new Error(`tool ${name} has no entry in tool-meta.ts`);
+      mcp.registerTool(name, { title: meta.title, description, inputSchema, annotations: meta.annotations }, handler);
+    },
+  };
 
 // ── 1. logtapper_get_status ─────────────────────────────────────────────
 
