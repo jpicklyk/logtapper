@@ -1,0 +1,167 @@
+name: CI
+
+# Lightweight Linux checks on every pull request and on main. Windows tests run on
+# release tags, on demand, or for a PR labeled `test-windows`. The Windows and
+# macOS installer builds stay in release.yml (tag-triggered).
+
+on:
+  pull_request:
+    # `labeled` lets the `test-windows` label start the Windows test job.
+    types: [opened, synchronize, reopened, labeled]
+    paths-ignore:
+      - 'docs/**'
+      - 'design_docs/**'
+      - 'packaging/**'
+      - 'marketplace/**'
+      - '**/*.md'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/publish-packages.yml'
+      - '.github/workflows/verify-*.yml'
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore:
+      - 'docs/**'
+      - 'design_docs/**'
+      - 'packaging/**'
+      - 'marketplace/**'
+      - '**/*.md'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/publish-packages.yml'
+      - '.github/workflows/verify-*.yml'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && 'label' || 'run' }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend (types, tests)
+    if: github.event.action != 'labeled' && github.ref_type != 'tag'
+    runs-on: ubuntu-latest
+    env:
+      # .npmrc pins os=win32 / cpu=x64 for the Windows dev machine; on a Linux
+      # runner that would install the wrong optional native packages.
+      npm_config_os: linux
+      npm_config_cpu: x64
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Type check
+        run: npx tsc --noEmit
+      - name: Unit tests
+        run: npm test
+      - name: Script tests
+        run: npm run test:scripts
+
+  mcp-server:
+    name: MCP server (types, tests)
+    if: github.event.action != 'labeled' && github.ref_type != 'tag'
+    runs-on: ubuntu-latest
+    env:
+      # .npmrc pins os=win32 / cpu=x64 for the Windows dev machine; on a Linux
+      # runner that would install the wrong optional native packages.
+      npm_config_os: linux
+      npm_config_cpu: x64
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm ci
+        working-directory: mcp-server
+      - name: Type check
+        run: npm run build
+        working-directory: mcp-server
+      - name: Tests
+        run: npm run test:mcp
+
+  rust:
+    name: Rust (check, bindings)
+    if: github.event.action != 'labeled' && github.ref_type != 'tag'
+    runs-on: ubuntu-22.04
+    env:
+      # .npmrc pins os=win32 / cpu=x64 for the Windows dev machine; on a Linux
+      # runner that would install the wrong optional native packages.
+      npm_config_os: linux
+      npm_config_cpu: x64
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Build the .mcpb bundle (a Tauri bundle resource the build script requires)
+        run: |
+          npm ci
+          npm ci --prefix mcp-server
+          npm run build:mcpb
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+      - name: Remove local cargo config (hardcoded MSVC linker path)
+        run: sed -i '/^\[target.x86_64-pc-windows-msvc\]/,/^linker/d' .cargo/config.toml
+      - name: cargo check
+        run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+      - name: Regenerate TS bindings
+        run: cargo test --manifest-path src-tauri/Cargo.toml --test export_bindings
+      - name: Generated TS bindings are up to date
+        run: git diff --exit-code -- src-shared/bridge/generated
+
+  # The backend's path policy and its tests are Windows-specific (drive-letter
+  # paths, case-insensitive matching): 35 tests fail on Linux, so the suite
+  # runs on the platform the app's path rules target.
+  rust-tests:
+    name: Rust tests (Windows)
+    # Not on every push: Windows minutes cost double. Runs on release tags, on
+    # demand, or on a PR carrying the `test-windows` label.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.ref_type == 'tag' ||
+      (github.event_name == 'pull_request' &&
+       contains(github.event.pull_request.labels.*.name, 'test-windows'))
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Build the .mcpb bundle (a Tauri bundle resource the build script requires)
+        shell: bash
+        run: |
+          echo "" > .npmrc
+          npm ci
+          npm ci --prefix mcp-server
+          npm run build:mcpb
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+      - name: Remove local cargo config linker (hardcoded Visual Studio path)
+        shell: bash
+        run: sed -i '/^\[target.x86_64-pc-windows-msvc\]/,/^linker/d' .cargo/config.toml
+      - name: cargo test
+        run: cargo test --manifest-path src-tauri/Cargo.toml
