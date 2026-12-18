@@ -23,6 +23,7 @@
     "build:mcpb": "npm --prefix mcp-server run build:mcpb",
     "version:check": "node scripts/bump-version.mjs --check",
     "version:bump": "node scripts/bump-version.mjs",
+    "test:mcp": "vitest run --root mcp-server --config vitest.config.ts",
     "test:scripts": "node --test scripts/*.test.mjs"
   },
   "dependencies": {
