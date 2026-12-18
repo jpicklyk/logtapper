@@ -80,14 +80,41 @@ jobs:
         with:
           script: |
             const tag = context.ref.replace('refs/tags/', '');
+            // A semver pre-release (`v0.15.0-rc.1`) is marked as such, so GitHub
+            // never makes it "latest": the updater endpoint resolves
+            // `releases/latest`, and publish-packages skips pre-releases.
+            const prerelease = tag.includes('-');
+            const { owner, repo } = context.repo;
+
+            // "Re-run all jobs" runs this step again. Reuse the draft the first
+            // run made instead of creating a second one (two drafts for one tag
+            // is the v0.13.3 split), and refuse to touch a published release:
+            // its assets' hashes are already in the package managers.
+            const releases = await github.paginate(github.rest.repos.listReleases, { owner, repo, per_page: 100 });
+            const existing = releases.filter((r) => r.tag_name === tag);
+            const published = existing.find((r) => !r.draft);
+            if (published) {
+              core.setFailed(`${tag} is already published (${published.html_url}); refusing to rebuild its assets`);
+              return;
+            }
+            if (existing.length > 1) {
+              core.setFailed(`${tag} has ${existing.length} drafts; delete the extras before re-running`);
+              return;
+            }
+            if (existing.length === 1) {
+              core.info(`reusing draft ${existing[0].id} for ${tag}`);
+              core.setOutput('id', existing[0].id);
+              return;
+            }
+
             const { data } = await github.rest.repos.createRelease({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
+              owner,
+              repo,
               tag_name: tag,
               name: `LogTapper ${tag}`,
               body: process.env.RELEASE_BODY,
               draft: true,
-              prerelease: false,
+              prerelease,
             });
             core.setOutput('id', data.id);
 
@@ -109,6 +136,20 @@ jobs:
     runs-on: ${{ matrix.platform }}
 
     steps:
+      # "Re-run failed jobs" reuses create-release's output, so check again here
+      # that the release is still a draft before replacing any of its assets.
+      - name: Check the release is still a draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+        run: |
+          draft="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .draft)"
+          if [ "$draft" != "true" ]; then
+            echo "release $RELEASE_ID is published; refusing to replace its assets" >&2
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@v5
 
@@ -174,3 +215,54 @@ jobs:
           # upload into it, so none of the release-shaping inputs belong here.
           releaseId: ${{ needs.create-release.outputs.release_id }}
           args: --target ${{ matrix.target }} --config src-tauri/tauri.ci.conf.json
+
+  # The draft looks complete in the UI even when a platform is missing from
+  # `latest.json` (the four build jobs each merge-rewrite it, and one can fail
+  # under `fail-fast: false`). Check it before anyone publishes the draft: a
+  # missing key means that platform's users silently get no update, and a
+  # missing asset breaks the package-manager hashes in publish-packages.
+  verify-release:
+    needs: [create-release, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check latest.json and the assets the package managers need
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          assets="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100")"
+          fail=0
+
+          # Keep in step with ASSETS in scripts/render-packaging.mjs.
+          for name in "LogTapper_${version}_aarch64.dmg" "LogTapper_${version}_x64.dmg" "LogTapper_${version}_x64-setup.exe"; do
+            if ! jq -e --arg n "$name" 'any(.[]; .name == $n)' <<<"$assets" >/dev/null; then
+              echo "missing asset: $name" >&2
+              fail=1
+            fi
+          done
+
+          latest_id="$(jq -r 'map(select(.name == "latest.json")) | first | .id // empty' <<<"$assets")"
+          if [ -z "$latest_id" ]; then
+            echo "missing asset: latest.json" >&2
+            exit 1
+          fi
+          # Draft assets are not public, so fetch through the API.
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$latest_id" > latest.json
+
+          if [ "$(jq -r .version latest.json)" != "$version" ]; then
+            echo "latest.json version is $(jq -r .version latest.json), expected $version" >&2
+            fail=1
+          fi
+          for platform in darwin-aarch64 darwin-x86_64 windows-x86_64 linux-x86_64; do
+            if ! jq -e --arg p "$platform" '.platforms[$p] | (.url | length > 0) and (.signature | length > 0)' latest.json >/dev/null; then
+              echo "latest.json has no signed entry for $platform" >&2
+              fail=1
+            fi
+          done
+
+          jq . latest.json
+          exit "$fail"

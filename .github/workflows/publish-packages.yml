@@ -30,6 +30,9 @@ permissions:
 
 jobs:
   resolve-version:
+    # Pre-releases never reach the package managers. Every other job needs this
+    # one, so skipping it skips them all. A dispatch is an explicit choice.
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
