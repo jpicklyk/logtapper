@@ -1,0 +1,28 @@
+{
+  "verify": [
+    {
+      "name": "cargo-test",
+      "command": "cargo test --manifest-path src-tauri/Cargo.toml",
+      "seats": ["implementer"],
+      "appliesTo": ["src-tauri/**"]
+    },
+    {
+      "name": "cargo-clippy",
+      "command": "cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings",
+      "seats": ["implementer"],
+      "appliesTo": ["src-tauri/**"]
+    },
+    {
+      "name": "frontend-build",
+      "command": "npm run build",
+      "seats": ["implementer"],
+      "appliesTo": ["src-solid/**", "src-shared/**", "package.json", "vite*.ts", "solid.aliases.ts"]
+    },
+    {
+      "name": "frontend-test",
+      "command": "npm test",
+      "seats": ["implementer"],
+      "appliesTo": ["src-solid/**", "src-shared/**"]
+    }
+  ]
+}
