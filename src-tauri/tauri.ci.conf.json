@@ -1,5 +1,10 @@
 {
+  "build": {
+    "beforeBuildCommand": null
+  },
   "bundle": {
-    "externalBin": ["../mcp-server/dist/logtapper-mcp"]
+    "externalBin": [
+      "../mcp-server/dist/logtapper-mcp"
+    ]
   }
 }
