@@ -347,33 +347,33 @@ Read `references/rhai-patterns.md` for the complete Rhai scripting reference. Ke
 
 3. **Check field existence before access.** Extraction is optional — if the regex doesn't match, the field won't exist. Always guard: `if "field_name" in fields { ... }`
 
-3. **Use `key in map` for existence checks.** `map.contains_key(key)` is NOT registered and will throw a runtime error.
+4. **Use `key in map` for existence checks.** `map.contains_key(key)` is NOT registered and will throw a runtime error.
 
-4. **Integer/float mixing throws.** Use `.to_float()` to convert: `if vars.count.to_float() > 5.5 { ... }`
+5. **Integer/float mixing throws.** Use `.to_float()` to convert: `if vars.count.to_float() > 5.5 { ... }`
 
-5. **String + int throws.** Use `.to_string()`: `let msg = "count: " + vars.count.to_string();`
+6. **String + int throws.** Use `.to_string()`: `let msg = "count: " + vars.count.to_string();`
 
-6. **Nested map mutation requires copy-modify-writeback:**
+7. **Nested map mutation requires copy-modify-writeback:**
    ```rhai
    let m = vars.my_map;
    m["key"] = value;
    vars.my_map = m;
    ```
 
-7. **Script errors are silent.** A runtime error skips all var updates and emissions for that line. The processor continues with the next line. Use `return;` for early exit, not exceptions.
+8. **Script errors are silent.** A runtime error skips all var updates and emissions for that line. The processor continues with the next line. Use `return;` for early exit, not exceptions.
 
-8. **`package` and other reserved keywords break field access.** `fields.package` causes a silent parse error — the script never runs, producing 0 emissions with no error message. Use bracket notation: `fields["package"]`. Same for map literals: `#{ "package": val }`. Other dangerous words: `type`, `fn`, `return`, `import`, `export`, `as`, `private`, `static`, `global`. When in doubt, use bracket notation.
+9. **`package` and other reserved keywords break field access.** `fields.package` causes a silent parse error — the script never runs, producing 0 emissions with no error message. Use bracket notation: `fields["package"]`. Same for map literals: `#{ "package": val }`. Other dangerous words: `type`, `fn`, `return`, `import`, `export`, `as`, `private`, `static`, `global`. When in doubt, use bracket notation.
 
-9. **`trim()` returns void, not the trimmed string.** `let x = str.trim()` assigns `()` to `x`, and any subsequent method call on `x` silently aborts the script. Instead, mutate in-place:
+10. **`trim()` returns void, not the trimmed string.** `let x = str.trim()` assigns `()` to `x`, and any subsequent method call on `x` silently aborts the script. Instead, mutate in-place:
    ```rhai
    let x = some_string;  // copy
    x.trim();             // mutates in place
    // x is now trimmed
    ```
 
-10. **`cast: int` failure falls back to string, not 0.** If an extracted value can't parse as int, it becomes a JSON string. Comparisons like `fields.value > 100` will then throw a type error. Guard with type checks or ensure your regex only captures digits.
+11. **`cast: int` failure falls back to string, not 0.** If an extracted value can't parse as int, it becomes a JSON string. Comparisons like `fields.value > 100` will then throw a type error. Guard with type checks or ensure your regex only captures digits.
 
-11. **History access:** `history_len()` returns the count (up to 1000) and `history_get(i)` returns a map with `{ timestamp, level, tag, message, pid, tid }` or `()` if out of bounds.
+12. **History access:** `history_len()` returns the count (up to 1000) and `history_get(i)` returns a map with `{ timestamp, level, tag, message, pid, tid }` or `()` if out of bounds.
 
 ## Schema and MCP Integration
 

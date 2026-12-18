@@ -36,7 +36,11 @@ if every path checks it.
 
 ## Commands
 
-Run from the project root (not `src-tauri/`). The commands are the same on Windows and Linux.
+Run from the project root (not `src-tauri/`). The commands are the same on Windows and Linux,
+but the backend's path-policy tests target Windows (drive-letter paths, case-insensitive
+matching) and fail on Linux. CI runs the full Rust suite on Windows only
+(`.github/workflows/ci.yml`). On Linux, run a single test by name, or treat path-policy
+failures as expected rather than caused by your change.
 
 ```bash
 # Full app in dev mode (Solid UI: Vite on :1421 + Rust backend together)

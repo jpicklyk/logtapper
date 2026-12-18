@@ -14,8 +14,9 @@ npm run lint:all     # lint && lint:rust && check:types
 ```
 
 `gen:types` regenerates `generated/` and its barrel from `ROOT_TYPES!`
-(`src-tauri/tests/export_bindings.rs`). `check:types` gates CI and is wired into `lint:all`,
-**not** `build` — a plain `npm run build` will not catch drift.
+(`src-tauri/tests/export_bindings.rs`). `check:types` is wired into `lint:all`, **not**
+`build` — a plain `npm run build` will not catch drift. CI runs the same three steps
+(regenerate, `git diff --exit-code`, `tsc --noEmit`) separately.
 
 **Adding a Rust IPC struct:** derive `TS` (add a `ROOT_TYPES!` line only for a direct root —
 a command return, an event payload, or a `services::wire` envelope), run `npm run gen:types`,
