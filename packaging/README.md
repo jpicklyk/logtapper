@@ -1,7 +1,8 @@
 # Packaging templates
 
-`homebrew/logtapper.rb.tmpl`, `scoop/logtapper.json.tmpl` and `chocolatey/` are the
-Homebrew cask, Scoop manifest and Chocolatey package for LogTapper, kept here as the
+`homebrew/logtapper.rb.tmpl`, `scoop/logtapper.json.tmpl`, `chocolatey/` and
+`aur/PKGBUILD.tmpl` are the Homebrew cask, Scoop manifest, Chocolatey package and AUR
+package for LogTapper, kept here as the
 single source of truth and rendered by `scripts/render-packaging.mjs` for each release.
 `.github/workflows/publish-packages.yml` runs the renderer on every published release.
 
@@ -71,13 +72,27 @@ templates; `chocolatey/tools/chocolateyuninstall.ps1` has no placeholders, so re
 is a verbatim copy. It is listed with the templates so the output directory is a complete,
 packable `choco pack` input.
 
+AUR (`logtapper-bin`) has a target repo too, but it is the AUR's own git remote
+(`ssh://aur@aur.archlinux.org/logtapper-bin.git`, branch `master`), pushed over SSH with
+the deploy key in the `AUR_SSH_KEY` secret. The package repackages the release's
+`LogTapper_<version>_amd64.deb` (x86_64 only; `package()` unpacks the deb's `data.tar`, so
+the `.deb`'s `Depends` map to `depends` in the PKGBUILD and need updating together). Like
+Chocolatey, it is gated: `verify-aur.yml` builds the PKGBUILD in an `archlinux:base-devel`
+container, installs it, checks `log-tapper` links against installed libraries and removes
+it again (`scripts/verify-aur.sh`), and the `aur` job pushes that run's `PKGBUILD` and
+`.SRCINFO`. It runs on PRs touching the package and on dispatch, and no-ops when the AUR
+copy already matches. Until `AUR_SSH_KEY` is set the push job logs a warning and succeeds.
+A template-only fix to an already-published version needs `pkgrel` bumped by hand in the
+AUR copy, since the template always renders `pkgrel=1`. The in-app updater does not manage
+AUR installs; users update with their AUR helper.
+
 To render locally against a real release:
 
 ```bash
 node scripts/render-packaging.mjs --version 0.14.0 --out /tmp/packaging-out
 ```
 
-This downloads the three release assets and hashes them; pass `--sha256
+This downloads the four release assets and hashes them; pass `--sha256
 <asset-basename>=<hex>` (repeatable) to skip the download for a given asset, e.g. in tests
 or offline. Pass `--icon-commit <sha>` to pin the Chocolatey nuspec's `iconUrl` to a
 specific commit; it otherwise defaults to `git rev-parse HEAD`, falling back to the

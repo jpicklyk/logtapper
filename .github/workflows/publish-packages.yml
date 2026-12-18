@@ -1,6 +1,6 @@
 name: Publish packages
 
-# Bumps the Homebrew cask and Scoop manifest to a new release. Runs on the
+# Bumps the Homebrew cask, Scoop manifest and AUR package to a new release. Runs on the
 # draft -> published transition (the same moment `latest.json` starts
 # resolving for the in-app updater) so publishing the release is the single
 # trigger for every install channel, and on workflow_dispatch so the
@@ -140,6 +140,60 @@ jobs:
             git -C bucket-repo push
           else
             echo "bucket/logtapper.json already at $VERSION, skipping commit+push"
+          fi
+
+  # Install-tests the exact PKGBUILD about to be pushed on Arch (verify-aur.yml).
+  aur-verify:
+    needs: resolve-version
+    uses: ./.github/workflows/verify-aur.yml
+    with:
+      version: ${{ needs.resolve-version.outputs.version }}
+
+  aur:
+    needs: [resolve-version, aur-verify]
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.resolve-version.outputs.version }}
+    steps:
+      - name: Download the verified PKGBUILD and .SRCINFO
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.aur-verify.outputs.artifact }}
+          path: verified
+
+      # The AUR is a plain git remote over SSH. The deploy key belongs to the
+      # maintainer's AUR account, so it lives only in this repo's secrets. Until
+      # it is set the job warns and stops instead of failing every release.
+      - name: Push to the AUR
+        env:
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+        run: |
+          if [ -z "$AUR_SSH_KEY" ]; then
+            echo "::warning::AUR_SSH_KEY is not set; logtapper-bin $VERSION was verified but not pushed to the AUR"
+            exit 0
+          fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$AUR_SSH_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          # Trust only the AUR's published ed25519 host key
+          # (https://wiki.archlinux.org/title/AUR_submission_guidelines#Authentication).
+          ssh-keyscan -t ed25519 aur.archlinux.org > ~/.ssh/known_hosts 2>/dev/null
+          fp="$(ssh-keygen -lf ~/.ssh/known_hosts | awk '{print $2}')"
+          if [ "$fp" != "SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4" ]; then
+            echo "aur.archlinux.org host key $fp does not match the published one" >&2
+            exit 1
+          fi
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts"
+          git clone ssh://aur@aur.archlinux.org/logtapper-bin.git aur
+          cp verified/PKGBUILD verified/.SRCINFO aur/
+          git -C aur config user.name "github-actions[bot]"
+          git -C aur config user.email "github-actions[bot]@users.noreply.github.com"
+          git -C aur add PKGBUILD .SRCINFO
+          if [ -n "$(git -C aur status --porcelain)" ]; then
+            git -C aur commit -m "logtapper $VERSION"
+            git -C aur push origin HEAD:master
+          else
+            echo "AUR logtapper-bin already at $VERSION, skipping commit+push"
           fi
 
   winget:
