@@ -2,14 +2,15 @@
 
 ## What scripts see
 
-Scripts receive a Rhai scope built once via `bridge.rs:build_scope()` and updated in-place on subsequent lines via `update_scope()`. The `vars` map persists across lines without rebuilding; only `line`, `fields`, and `_emits` are refreshed per invocation. Four variables are always available:
+Scripts receive a Rhai scope built once via `bridge.rs:build_scope()` and updated in-place on subsequent lines via `update_scope()`. The `vars` map persists across lines without rebuilding; only `line`, `fields`, and `_emits` are refreshed per invocation. Three variables are always available:
 
 | Variable | Rhai type | Access | Contents |
 |---|---|---|---|
 | `line` | map | read-only | `raw`, `timestamp` (i64 nanos), `level` (string), `tag`, `pid` (i64), `tid` (i64), `message`, `source_id`, `source_type` (string), `section` (string, "" if none), `line_number` (i64), `is_streaming` (bool), `source_name` (string) |
 | `fields` | map | read/write | Capture groups from upstream Extract stages (keys = field names, values = typed per `cast:`). Scripts can add/modify fields; enrichments are merged back into the pipeline FieldVec for downstream stages (Aggregate). |
 | `vars` | map | read/write | Processor-declared variables; persists across all lines |
-| `history` | array of maps | read-only | Up to 1,000 preceding lines; each map has same keys as `line` |
+
+Preceding lines are not a scope variable: `history_len()` returns how many are available (up to 1,000) and `history_get(i)` returns one line's map, or `()` out of bounds. Both are fetched lazily.
 
 ## How `emit()` works
 
@@ -36,9 +37,9 @@ Limits are set in `engine.rs:ScriptEngine::new()` and enforced at **runtime**. A
 
 `scripting/sandbox.rs:validate_for_install()` compiles the script and checks complexity. This runs when loading YAML via `load_processor_yaml` or `install_from_registry`. It does **not** re-run on every pipeline execution.
 
-## Coupling to `processors/vars.rs`
+## Coupling to `processors/reporter/vars.rs`
 
-`bridge.rs` imports `dynamic_to_json` and `VarStore` from `processors/vars.rs`. If the `VarStore` API changes, `bridge.rs` must be updated in tandem.
+`bridge.rs` imports `dynamic_to_json` and `VarStore` from `processors/reporter/vars.rs`. If the `VarStore` API changes, `bridge.rs` must be updated in tandem.
 
 ## Authoring gotchas
 

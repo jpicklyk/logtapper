@@ -1,64 +1,64 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+## Architecture
 
-## Frontend
+Tauri 2.x desktop app, developed on both Windows and Linux. All IPC goes through typed
+`invoke()` calls and Tauri events — the frontend has no direct filesystem or network access.
+See `design_docs/log-viewer-architecture.md` for the full design spec.
 
-The shipped frontend is the Solid app in `src-solid/`. Its architecture, module map and
-rules (stores composed in `App.tsx`, the shell's surface map, cancel-safe `listen()`,
-per-session state keyed by session id, barrel imports across modules, static styling in
-CSS modules with runtime values through custom properties) are in `src-solid/CLAUDE.md` —
-**read it before changing code there.**
+- `src-solid/` — the shipped frontend (Solid).
+- `src-shared/` — framework-free modules shared with the backend's generated bindings. Nothing
+  there may import a UI framework, and `src-solid/` reaches it only through the aliases in
+  `solid.aliases.ts`; `eslint.config.js` enforces both directions.
+- `src-tauri/src/` — the Rust backend.
 
-The framework-free modules shared with the backend's generated bindings live in
-`src-shared/` (see `src-shared/CLAUDE.md`). Nothing there may import a UI framework, and
-`src-solid/` reaches it only through the aliases in `solid.aliases.ts`; `eslint.config.js`
-enforces both directions.
+`src-solid/`, `src-shared/`, `src-tauri/src/`, its module directories and `marketplace/` each
+have a `CLAUDE.md` (architecture, public API, gotchas) — read it before changing code under
+that directory.
 
 ## Implementation Plans
 
-All feature and performance implementation plans live in `plans/` at the project root. The directory is `.gitignore`d (local working docs only). Name files descriptively: `plans/<feature-name>-<tier-or-phase>.md` (e.g. `plans/perf-tier1-quick-wins.md`). When asked to plan a feature or create an implementation plan, write it there.
+Feature and performance implementation plans live in `plans/` at the project root (`.gitignore`d,
+local working docs only), named `plans/<feature-name>-<tier-or-phase>.md`. When asked to plan a
+feature or create an implementation plan, write it there.
 
 ## Agent Discipline Rules
 
-These rules address recurring mistakes. Follow them before writing code, not as an afterthought.
-
 ### Search before creating
-Before writing any new function, helper, or utility, search the codebase for existing implementations that do the same thing. Check adjacent files, shared modules, and utility directories. Duplication is caught in every review — prevent it by searching first. If you find a near-match, extend or reuse it rather than creating a parallel version.
+Before writing any new function, helper, or utility, search the codebase for an existing
+implementation — adjacent files, shared modules, utility directories. Duplication is caught in
+every review. If you find a near-match, extend or reuse it.
 
 ### Trace flags through all consumers
-When adding a boolean flag or mode that controls behavior (e.g., `timeline: false`), search for ALL code paths that consume the underlying data — both backend commands and frontend components. A flag only works if every path checks it. Use `Grep` to find all references to the data the flag controls before considering the work done.
-
-Directory-specific rules live next to the code they govern and load when you work there: frontend styling and reactivity in `src-solid/CLAUDE.md`, the `ProcessorSummary` metadata contract in `src-tauri/src/processors/CLAUDE.md`, processor version bumps in `marketplace/CLAUDE.md`.
+When adding a flag or mode that controls behavior (e.g., `timeline: false`), find every code path
+that consumes the underlying data — backend commands and frontend components. A flag only works
+if every path checks it.
 
 ## Commands
+
+Run from the project root (not `src-tauri/`). The commands are the same on Windows and Linux.
 
 ```bash
 # Full app in dev mode (Solid UI: Vite on :1421 + Rust backend together)
 npx tauri dev
 
-# Frontend only (Solid)
+# Frontend only
 npm run build          # TypeScript check + Vite bundle -> dist-solid/
 npm run dev            # Vite dev server standalone
-npm test               # Solid vitest suite
+npm test               # vitest suite
 
-# Rust backend (run from project root, not src-tauri/)
+# Rust backend
 cargo test --manifest-path src-tauri/Cargo.toml          # all tests
 cargo test --manifest-path src-tauri/Cargo.toml <name>   # single test by name
 cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 ```
 
-**Platform note (MSYS2/Windows):** `cargo build` exits with code 1 on MSYS2 even on success — check for "Finished" in output.
+**Don't prefix shell commands with `cd <path> &&`.** The working directory is already the
+project root, and a `cd` prefix breaks permission pattern matching, which causes unnecessary
+prompts. Use paths relative to the root, or flags like `--manifest-path`.
 
-**IMPORTANT — Do NOT prefix Bash commands with `cd`.** The working directory is already the project root. All commands work as-is without a `cd` prefix. Prepending `cd /d/Projects/LogTapper &&` breaks permission pattern matching and causes unnecessary user prompts. Never use `cd <path> &&` before any command — use absolute paths or flags like `--manifest-path` instead.
-
-## Architecture
-
-Tauri 2.x desktop app. All IPC goes through typed `invoke()` calls and Tauri events — the frontend has no direct filesystem or network access. See `design_docs/log-viewer-architecture.md` for the full design spec.
-
-`src-solid/`, `src-shared/`, `src-tauri/src/` and its module directories each have a `CLAUDE.md`
-(architecture, public API, gotchas) that loads when you work there — **read it before changing
-code under that directory.**
+**MSYS2 (Windows):** `cargo build` can exit with code 1 even on success — check the output for
+"Finished".
 
 ## Security invariants
 

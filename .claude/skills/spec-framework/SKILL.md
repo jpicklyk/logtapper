@@ -84,7 +84,7 @@ A good requirements note lets someone who has never seen the codebase understand
 - **Proposed approach** — what changes, where, and how the pieces connect. For LogTapper
   this means identifying which layers are affected:
   - Rust backend: parsers, commands, pipeline, processors
-  - Frontend: bridge types, context/hooks, components, cache/viewport
+  - Frontend: bridge types (`src-shared/bridge/`), stores, components, cache/viewport
   - Cross-cutting: MCP bridge, Tauri events, IPC types
 
 - **Alternatives considered** — minimum two real alternatives (not strawmen). For each:
@@ -98,8 +98,8 @@ A good requirements note lets someone who has never seen the codebase understand
 - **Cross-cutting concerns checklist:**
   - Does this touch `AppState` concurrency? (lock ordering, no locks across `.await`)
   - Does this affect the pre-filter? (new tags, transformer interaction)
-  - Does this introduce new Tauri events? (StrictMode double-mount pattern required)
-  - Does this add new context state? (frontend isolation principles apply)
+  - Does this introduce new Tauri events? (register through the store's `track()` helper — `src-solid/CLAUDE.md` rule 1)
+  - Does this add per-session state? (keyed by session id, evicted with the session — `src-solid/CLAUDE.md`)
   - Does this expose data via MCP bridge? (security tier implications)
 
 ### Quality bar
@@ -122,9 +122,9 @@ not just *what* to build but *why this approach was chosen over the alternatives
 
 When designing features, check these project-specific constraints:
 
-- **Frontend isolation (CLAUDE.md rules 1-8):** New context state must go in the narrowest
-  possible context. New components must be `React.memo`. New callbacks must be `useCallback`
-  with stable deps.
+- **Frontend rules (`src-solid/CLAUDE.md`):** stores are built once in `App.tsx` and take
+  their dependencies explicitly; placement goes through `shell/surfaces.ts`; the viewer
+  moves only through the viewer controller; static styling lives in module CSS with tokens.
 - **Rust concurrency model:** All `AppState` fields use `std::sync::Mutex`. Never hold locks
   across `.await`. Never hold `sessions` while acquiring `pipeline_results`.
 - **Pipeline layer model:** Understand which layer your change affects (pre-filter,
@@ -230,6 +230,6 @@ Before finalizing a design, verify:
 - [ ] At least 2 real alternatives considered (including "do nothing")
 - [ ] Non-goals explicitly named
 - [ ] Affected modules identified with blast radius understood
-- [ ] Cross-cutting concerns checked (concurrency, StrictMode, isolation, pre-filter)
+- [ ] Cross-cutting concerns checked (concurrency, cancel-safe `listen()`, per-session state, pre-filter)
 - [ ] Success criteria are testable
 - [ ] No over-engineering — minimum complexity for the current requirement

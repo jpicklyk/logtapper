@@ -327,7 +327,7 @@ Read `references/rhai-patterns.md` for the complete Rhai scripting reference. Ke
 | Name | Type | Access | Lifecycle |
 |---|---|---|---|
 | `line` | map | read-only | Refreshed per line |
-| `fields` | map | read-only | Refreshed per line (from extract stage) |
+| `fields` | map | read/write | Refreshed per line (from extract stage); enrichments flow to later stages |
 | `vars` | map | read/write | Persists across all lines in the run |
 | `_emits` | array | push-only | Cleared before each line |
 
@@ -475,9 +475,9 @@ Add an entry to the `packs` array (or update `processor_ids` if adding to an exi
 - `processor_ids` must list every ID from the pack manifest's `processors` field
 - `id` must match the pack manifest filename (minus `.pack.yaml`)
 
-### Step 5: Build or copy
+### Step 5: Bump versions and reload
 
-Rebuild (`npx tauri dev` or `cargo build`) — Tauri copies marketplace resources at build time. Or manually copy to `src-tauri/target/debug/marketplace/`.
+Bump the pack's `version` in both its `.pack.yaml` and its `marketplace.json` entry, and the index's top-level `version` (`marketplace/CLAUDE.md` has the checklist). Dev builds read the project's `marketplace/` directly, so a running `npx tauri dev` picks up the edits on its next marketplace operation — no rebuild or copy needed.
 
 **ID conventions:** Use kebab-case (`wifi-state`, `fd-monitor`). Processor IDs must be unique within a source. Marketplace-installed processors get qualified IDs at install time: `{id}@{source_name}`. Pack manifests reference bare IDs only.
 

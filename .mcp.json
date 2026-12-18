@@ -3,8 +3,19 @@
     "logtapper": {
       "type": "stdio",
       "command": "node",
-      "args": ["--experimental-strip-types", "mcp-server/src/index.ts"],
+      "args": [
+        "--experimental-strip-types",
+        "mcp-server/src/index.ts"
+      ],
       "description": "LogTapper log analysis tools — query live sessions, sample lines, and get state-tracker events"
+    },
+    "mcp-task-orchestrator": {
+      "type": "http",
+      "url": "http://localhost:3001/mcp"
+    },
+    "mcp-task-orchestrator-director": {
+      "type": "http",
+      "url": "http://localhost:3001/mcp/director"
     }
   }
 }

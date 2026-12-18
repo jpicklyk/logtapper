@@ -2,7 +2,7 @@
 
 ## Processor types
 
-The unified registry uses `AnyProcessor { meta: ProcessorMeta, kind: ProcessorKind }`, stored in `AppState::processors`. The `type:` YAML field dispatches to the correct schema; **omitting it defaults to `reporter`.** Five processor kinds exist in sub-directories:
+The unified registry uses `AnyProcessor { meta: ProcessorMeta, kind: ProcessorKind }`, stored in `AppState::processors`. The `type:` YAML field dispatches to the correct schema; **omitting it defaults to `reporter`.** Four processor kinds exist in sub-directories:
 
 - `reporter/` — filter → extract → Rhai script → aggregate → output (the most complex type)
 - `transformer/` — line mutation (field replace/add/set/drop) or `builtin: pii_anonymizer`
@@ -10,8 +10,6 @@ The unified registry uses `AnyProcessor { meta: ProcessorMeta, kind: ProcessorKi
 - `correlator/` — cross-source event correlation with time/line windows
 
 Built-in processors have IDs starting with `__` (e.g. `__pii_anonymizer`), are loaded via `include_str!`, and cannot be uninstalled.
-
-This file covers the **reporter** subsystem in detail. Other types are documented in their respective sub-directories.
 
 ## Layered pipeline execution
 

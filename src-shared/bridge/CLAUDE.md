@@ -1,22 +1,9 @@
 # src-shared/bridge/ — Frontend IPC Layer
 
-All Tauri communication goes through this directory. Components and hooks **never** call
-`invoke()` or `listen()` directly.
-
-## File organization
-
-- `commands.ts` — thin `invoke()` wrappers; one function per Rust `#[tauri::command]`
-- `events.ts` — typed `listen()` wrappers for all Tauri events
-- `externalLinks.ts`, `updater.ts` — framework-free faces of a Tauri plugin (opener,
-  updater + process); the plugin's own types stay behind them
-- `types.ts` — the import surface for IPC types (~127 importers): re-exports from
-  `generated/` plus narrowing aliases and a small set of hand-written types that have no
-  Rust struct or that ts-rs cannot express — each carries a one-line comment explaining why
-- `generated/` — ts-rs bindings produced by `npm run gen:types`; **never hand-edit** (see
-  `.gitattributes` and this file's own header comment)
-- `generated.contract.test.ts` — compile-time `satisfies`/`expectTypeOf` checks on the
-  highest-traffic generated shapes (`ViewLine`, `SessionMetadata`, `Page<ViewLine>`, …),
-  so a shape regression in the Rust side fails `npm run test`, not just `tsc`
+All Tauri communication goes through this directory: `commands.ts` (one `invoke()` wrapper per
+Rust `#[tauri::command]`) and `events.ts` (typed `listen()` wrappers) are the only authorized
+callers. `externalLinks.ts` and `updater.ts` are the framework-free faces of the opener and
+updater plugins. `generated/` is ts-rs output — **never hand-edit it**.
 
 ## Codegen workflow
 
@@ -26,107 +13,70 @@ npm run check:types  # gen:types && git diff --exit-code -- generated/ && tsc --
 npm run lint:all     # lint && lint:rust && check:types
 ```
 
-`gen:types` regenerates every `.ts` file under `generated/` plus the sorted barrel
-(`index.ts`) from the Rust side's `ROOT_TYPES!` list (`src-tauri/tests/export_bindings.rs`)
-and is idempotent — running it twice with no Rust change produces byte-identical output.
-`check:types` is what actually gates CI: it regenerates, then fails the build if that
-produced a diff (drift between committed bindings and what the Rust source currently
-says) or if `tsc` doesn't pass. It is wired into `lint:all`, **not** `build` — a plain
-`npm run build` will not catch drift.
+`gen:types` regenerates `generated/` and its barrel from `ROOT_TYPES!`
+(`src-tauri/tests/export_bindings.rs`). `check:types` gates CI and is wired into `lint:all`,
+**not** `build` — a plain `npm run build` will not catch drift.
 
-**When adding a new Rust IPC struct:** derive `#[derive(TS)]` on it (add one line to
-`ROOT_TYPES!` only if it's a direct root — a command return, an event payload, or a
-`services::wire` envelope; a field-only type is picked up transitively), run `npm run
-gen:types`, then re-export it from `types.ts` before using it in a command wrapper or
-event listener. See `services/CLAUDE.md` (backend) for the override rules
-(`Record<string,T>`, `unknown`, `number` for `u64`/`i64`, `#[ts(optional)]` policy).
+**Adding a Rust IPC struct:** derive `TS` (add a `ROOT_TYPES!` line only for a direct root —
+a command return, an event payload, or a `services::wire` envelope), run `npm run gen:types`,
+then re-export it from `types.ts`. The override rules (`Record<string,T>`, `unknown`,
+`number` for `u64`/`i64`, `#[ts(optional)]`) are in `services/CLAUDE.md`.
 
-**Stale-file gotcha:** `export_all()` writes files, it never deletes them. Deleting a root
-type on the Rust side (or renaming one) leaves an orphaned `.ts` file in `generated/` that
-`check:types`'s `git diff` does **not** catch, because nothing regenerates or touches it.
-When you delete or rename a root type, delete its stale `generated/*.ts` file by hand,
-then re-run `gen:types` so the barrel is rewritten without it.
+**Stale files:** `export_all()` never deletes. When you delete or rename a root type, delete
+its `generated/*.ts` by hand and re-run `gen:types` — `check:types` does not catch the orphan.
+
+`generated.contract.test.ts` pins the highest-traffic generated shapes, so a Rust-side shape
+regression fails `npm test`, not just `tsc`.
 
 ## `types.ts` — the re-export surface
 
-Three categories, in this order in the file:
+Three categories, in this order:
 
-1. **Straight re-exports** — `export type { Foo } from './generated'`. The generated shape
-   is used as-is. This is the default; most types end up here.
-2. **Aliased re-exports** — `export type { Foo as Bar } from './generated'`, used only
-   when the generated name collides with an established call-site name and the shapes are
-   verified structurally identical first (don't assume — check the generated `.ts` file
-   directly; a rename-only assumption has been wrong before, see `LtsEditorTab.viewMode`
-   below).
-3. **Hand-written / narrowed types**, each with a one-line justification comment. Two
-   sub-cases:
-   - **No Rust struct at all** — e.g. `SourceType` (the frontend log-source union;
-     `core::session::SourceType` is deliberately never derived, and every wire field
-     carrying it is a plain Rust `String`). Stays hand-written until someone introduces a
-     matching Rust type.
-   - **Narrowing alias** — `type Foo = Omit<Generated.Foo, 'field'> & { field: 'a' | 'b' }`.
-     Needed wherever the Rust field is a plain `String` that is actually a fixed set of
-     literals (ts-rs cannot narrow a `String`) — e.g. `AnalysisUpdateEvent.action`,
-     `BookmarkUpdateEvent.action`, `WatchUpdateEvent.action`,
-     `WorkspaceRestoredEvent.source`, `FilterInfo.status`, `ProcessorSummary.processorType`,
-     `DetectorEntry.tier`, `VarMeta.displayAs`. **Delete the alias** the moment the Rust
-     side becomes a real enum with its own `#[derive(TS)]` — at that point the narrowing is
-     free and the type can move to category 1.
+1. **Straight re-exports** from `./generated` — the default.
+2. **Aliased re-exports** (`Foo as Bar`) — only when the generated name collides with an
+   established call-site name, after checking the generated file that the shapes really match.
+3. **Hand-written / narrowed types**, each with a one-line justification comment: types with
+   no Rust struct (e.g. `SourceType`), and narrowing aliases
+   (`Omit<Generated.Foo, 'field'> & { field: 'a' | 'b' }`) for Rust `String` fields that are
+   really a fixed set of literals. Delete a narrowing alias as soon as the Rust side becomes
+   an enum with its own `#[derive(TS)]`.
 
-   **Known limitation: narrowing doesn't thread through nested generated types.** A
-   narrowed `ProcessorSummary` still resolves `varsMeta: VarMeta[]` to the *generated*
-   `VarMeta` (whose `displayAs` is un-narrowed `string | null`), because only the
-   top-level `Omit<>` was rewritten. This has caused zero `tsc` fallout so far (comparing
-   a wider type against a literal is always legal) but a future exhaustive `switch` on a
-   nested narrowed field needs either the Rust field promoted to an enum, or a second
-   explicit `Omit<>` at the point of use.
+Narrowing doesn't thread through nested generated types: a narrowed `ProcessorSummary` still
+resolves `varsMeta` to the generated `VarMeta`. An exhaustive `switch` on a nested field
+needs the Rust field promoted to an enum or a second `Omit<>` at the point of use.
 
 ## `T | null` policy
 
-Every `Option<T>` without `#[serde(skip_serializing_if = ...)]` on the Rust side generates
-`T | null` — **required and nullable**, not `?: T`. This is deliberately more truthful
-than the pre-codegen hand mirrors (many of which wrote `?:` for a field Rust always
-serializes, just sometimes as `null`). When this causes `tsc` fallout at a call site
-(an object literal that used to omit the key), **fix the call site** — build from an
-all-null base object and spread real values in, the way `useFilterScan.ts`'s
-`EMPTY_CRITERIA` and `CreateWatchForm.tsx`'s `buildCriteria()` do for `FilterCriteria`.
-Never loosen a generated type back to optional to make a caller compile — that's exactly
-the kind of drift codegen exists to prevent.
+`Option<T>` without `#[serde(skip_serializing_if = ...)]` generates `T | null` — required and
+nullable, not `?: T`. When that breaks a call site, **fix the call site** (build from an
+all-null base and spread real values in, as `src-solid/query/queryStore.ts`'s
+`EMPTY_CRITERIA` and `src-solid/watches/CreateWatchForm.tsx`'s `buildCriteria()` do). Never
+loosen a generated type back to optional.
 
 ## Events (`events.ts`)
 
-Same StrictMode-safe async-listener pattern for every listener (see root `CLAUDE.md`'s
-React StrictMode section — cancelled flag + immediate unlisten if cleanup already ran).
-Current listeners, one per Tauri event: `onBridgeSessionOpened`, `onBridgeSessionClosed`
-(`SessionClosedEvent` — fires for **every** session close now, UI-initiated included, not
-just bridge-initiated), `onBookmarkUpdate`, `onAnalysisUpdate`, **`onWatchUpdate`**
-(`watch-update`, `action: 'created' | 'cancelled'`, upsert-by-`watchId` — fixes a
-pre-existing gap where an agent-created watch was invisible to the Watches panel; the
-UI-created path had the same gap and is fixed by the same listener), **`onActivity`**
-(`activity`, one `ActivityEntry` per journaled mutation from *either* transport — see
-`useActivityFeed` for the consumer pattern: fetch `getActivity(200)` once, then append by
-`id`, bounded client-side to 200 even though the backend ring holds 500), **`onAgentRequest`**
-(`agent-request`, `AgentRequestEvent` — the bridge middleware's `start`/`end` pair for every
-accepted agent request, reads included, never the sidecar heartbeat; the only signal that an
-agent is *reading*, consumed by `presence/presenceStore.ts` → `agentState.request()`),
-`onWorkspaceRestored` (`WorkspaceRestoredEvent`, `source: 'lts' | 'workspace'`),
-`onWorkspaceAutoSaved` (`WorkspaceAutoSavedEvent`), **`onChainUpdate`** (`chain-update`,
-`ChainUpdateEvent` — the WHOLE new chain, `activeProcessorIds` disabled members included,
-plus `caller`; not emitted for a no-op write), **`onPipelineComplete`** (`pipeline-complete`,
-`PipelineCompleteEvent` — once per run from either caller, exactly one of `result`/`error`
-non-null, a cancel is `result` with empty `summaries`), **`onCatalogUpdate`** (`catalog-update`,
-`CatalogUpdateEvent`, `action: 'install' | 'uninstall' | 'update'`, from either caller — the
-Solid app's single refresh path for both the analyzer catalog and the packs store's
-installed set), plus the pipeline/search/filter/index progress listeners and the ADB stream
-listeners.
+Consumers register every listener through their store's `track()` helper, so a dispose that
+races the `listen()` promise still unsubscribes (`src-solid/CLAUDE.md` rule 1). Semantics
+worth knowing:
+
+- `SessionClosedEvent` fires for **every** session close, UI-initiated included.
+- `activity` — one `ActivityEntry` per journaled mutation from either transport. Consumers
+  (`src-solid/presence/`) fetch `getActivity(200)` once, then append by `id`.
+- `agent-request` — the bridge middleware's `start`/`end` pair per accepted agent request,
+  reads included, never the sidecar heartbeat; the only signal that an agent is *reading*.
+- `chain-update` — the WHOLE new chain (disabled members included) plus `caller`; not
+  emitted for a no-op write.
+- `pipeline-complete` — once per run from either caller; exactly one of `result`/`error` is
+  non-null; a cancel is a `result` with empty `summaries`.
+- `catalog-update` — install/uninstall/update from either caller; the single refresh path for
+  the analyzer catalog and the packs store.
 
 ## Chain resolution is backend-owned
 
-The effective pipeline chain (which processors actually run: requested override, or the
-session's active-minus-disabled set, filtered to installed/`@lts-` ids, with
-`__pii_anonymizer` force-included when anonymization applies) is resolved once, in Rust
-(`services::pipeline::resolve_effective_chain`) — the frontend does **not** recompute it.
-The normal run call is:
+The effective chain (requested override, or the session's active-minus-disabled set,
+filtered to installed/`@lts-` ids, with `__pii_anonymizer` force-included when anonymization
+applies) is resolved only in `services::pipeline::resolve_effective_chain`. The frontend
+never recomputes it:
 
 ```ts
 await setSessionPipelineMeta(sessionId, chain, disabled);  // push the raw inputs first
@@ -134,21 +84,12 @@ const result = await runPipeline(sessionId, null);          // null = "resolve f
 // result: PipelineRunResult { sessionId, effectiveProcessorIds, summaries }
 ```
 
-`runPipeline`'s `processorIds` argument is `string[] | null`, and its `anonymize` argument
-is gone (the backend decides via `services::policy::should_anonymize` — the anonymizer
-mode, `AnonymizerConfig.mode`; likewise `ExportAllOptions` carries no `anonymize` and there
-is no per-stream anonymize command. `anonymizeText(sessionId, text)` is the one frontend
-redaction hook, for text assembled locally that is about to leave the tool). **Push
-`setSessionPipelineMeta` immediately before every run, not only on the override path** —
-`usePipelineWiring` debounces its own push by 500ms, and editing the chain then hitting Run
-inside that window would otherwise resolve against the *previous* chain server-side. The
-extra IPC round trip is the cost of closing that race. `setSessionPipelineMeta` goes through
-`services::chain::set` (the same function the bridge's `PUT /mcp/sessions/{id}/chain` calls):
-an unchanged chain is a no-op, a changed one emits `chain-update` (with `caller: { kind: 'ui' }`,
-so a listener can ignore its own echo), schedules an autosave, and journals `chain.update` when
-membership or enablement changed.
+**Push `setSessionPipelineMeta` immediately before every run** — `src-solid/analyzers/analyzerStore.ts`
+coalesces its own push, so a chain edit followed quickly by Run would otherwise resolve
+against the previous chain. Anonymization is never a frontend argument: the backend decides
+via `services::policy`; `anonymizeText(sessionId, text)` is the one frontend redaction hook,
+for locally assembled text about to leave the tool.
 
-An empty effective chain is not an error — `resolve_effective_chain` returns
-`InvalidArg("no pipeline chain configured for session {id}")`, which the frontend matches
-by substring and treats as a silent no-op (`run:stopped`, not `run:failed`) so disabling
-every processor and pressing Run doesn't paint a red banner.
+An empty effective chain returns `InvalidArg("no pipeline chain configured for session {id}")`;
+the frontend matches it by substring and treats it as a silent no-op (`run:stopped`, not
+`run:failed`).

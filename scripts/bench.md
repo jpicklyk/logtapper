@@ -101,9 +101,9 @@ permitted to run `tauri`/cargo. If `devUrl: null` fails to clear the inherited v
 the fallback below and note which method produced the numbers.
 
 **Fallback — Vite dev servers (use only if the overlays above fail).** Start
-the React dev server (:1420, gone) and `npm run dev` (Solid, :1421) and point Tauri at them
+`npm run dev` (Solid, :1421) and point Tauri at it
 with an overlay whose `devUrl` carries the query directly, e.g.
-`{"build":{"devUrl":"http://localhost:1420/?bench=1","beforeDevCommand":""}}`. HMR stays
+`{"build":{"devUrl":"http://localhost:1421/?bench=1","beforeDevCommand":""}}`. HMR stays
 on (Vite has no `--no-hmr` flag and `server.hmr` lives in configs P5 does not own); it adds
 one idle websocket to *both* sides equally, so the comparison stays symmetric — but this is
 a dev-server run, not a built-dist run, so say so in the results.

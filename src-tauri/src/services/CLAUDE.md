@@ -1,6 +1,6 @@
 # services/ — The Service Layer
 
-The only implementation of LogTapper's capabilities. Two transports — the React UI over
+The only implementation of LogTapper's capabilities. Two transports — the Solid UI over
 Tauri commands, and AI agents over the MCP HTTP bridge — both adapt to this layer instead
 of each hand-rolling the same logic. `commands/*` and `mcp_bridge/routes/*` are thin
 adapters: build a `ServiceCtx`, call one service function, marshal one
@@ -19,9 +19,8 @@ ServiceCtx::new(state: Arc<AppState>, events: Arc<dyn EventSink>, paths: Arc<dyn
                 spawner: Arc<dyn Spawner>, caller: Caller) -> ServiceCtx
 ```
 
-`Clone + Send + Sync + 'static` — a service moves its own clone into `spawn_blocking`
-rather than the "clone the handle, re-resolve state inside" dance the pre-service code
-did. Accessors: `.state()`, `.state_arc()`, `.events()`, `.paths()`, `.spawner()`,
+`Clone + Send + Sync + 'static` — a service moves its own clone into `spawn_blocking`.
+Accessors: `.state()`, `.state_arc()`, `.events()`, `.paths()`, `.spawner()`,
 `.caller()`, `.with_caller(c)` (same state, different identity — used where one transport
 acts on another's behalf), `.journal(action, session_id, summary)`.
 
@@ -32,10 +31,7 @@ acts on another's behalf), `.journal(action, session_id, summary)`.
    (default `"mcp"`, never trusted for authorization, only for the activity feed).
 3. `services::testing::test_ctx()` — a `TestCtxBuilder`, Tauri-free, for every test.
 
-Never construct one anywhere else. `BridgeCtx` used to also carry an `Option<AppHandle<Wry>>`
-for four handlers that hadn't converted yet (open/close session, artifact mutations,
-pipeline run) — the last of those converted in Wave 2 and the field is gone. Nothing may
-reintroduce it.
+Never construct one anywhere else, and never give `BridgeCtx` an `AppHandle` field.
 
 ## Caller
 
@@ -64,9 +60,8 @@ enum ServiceError {
 
 `.message()`, `.code()`, `.http_status() -> u16` (bare `u16` — `services/` needs no
 transport crate). `impl From<ServiceError> for String` lets `commands/*` keep
-`Result<T, String>` with messages reproducing the pre-service strings verbatim (use the
-`ServiceError::session_not_found(id)`-style constructors where one exists — `"Session '{id}'
-not found"` is the dominant spelling). **`impl IntoResponse for ServiceError` lives in
+`Result<T, String>` (use the `ServiceError::session_not_found(id)`-style constructors where
+one exists — `"Session '{id}' not found"` is the dominant spelling). **`impl IntoResponse for ServiceError` lives in
 `mcp_bridge/respond.rs`, not here** — services stay HTTP-unaware; the bridge is the only
 place a `ServiceError` becomes a real status code + `{ "error": { "code", "message" } }`
 envelope (`services::wire::WireError`/`WireErrorDetail`).
@@ -80,7 +75,7 @@ service — same `"{name} lock poisoned"` message, but it returns `ServiceError`
 - `EventSink` — `emit_json(event, Value)`. `TauriSink` (broadcast to every webview) lives
   in `commands/adapters.rs`; `RecordingSink` (test double) in `testing.rs`.
 - `ProgressSink` — `on_progress(&ProgressEvent)`. `ProgressEvent::{Pipeline,Search,Filter,Index}`
-  each wrap a struct byte-identical to the pre-service payload. **`ProgressEvent::event_name()`
+  each wrap the wire payload struct. **`ProgressEvent::event_name()`
   is the single source of truth for the four wire names** (`pipeline-progress`,
   `search-progress`, `filter-progress`, `file-index-progress`) — `TauriProgressSink` emits
   the typed payload directly (not JSON) under that name, so serialization is unchanged.
@@ -112,10 +107,8 @@ indexer and the ADB reader task depend on landing on that runtime. Test doubles
   twin, for a destination that usually doesn't exist yet. `Ui` passes through untouched.
   `Agent`: the destination's **parent directory** (which must exist) is validated the same
   way `authorize_open` validates a whole path; the file name itself must be a single plain
-  segment (no NTFS ADS suffix). This is the **one, unified** function — Wave-2 packages
-  (export, workspace save, stream save) each independently built the identical
-  allowlist+parent-containment+hygiene logic before this consolidation; if you're tempted
-  to write a fourth copy, you're looking for this function.
+  segment (no NTFS ADS suffix). This is the **one** write-destination check (export,
+  workspace save, stream save all use it) — never write another.
 - **`should_anonymize_for(ctx, pathway) -> bool`** — the one place the anonymizer *mode*
   (`AnonymizerConfig::mode`: `All` / `External` / `None`, default `External`, written only by
   `settings::set_anonymizer_config`) and the caller's identity become a redaction decision.
@@ -145,9 +138,7 @@ indexer and the ADB reader task depend on landing on that runtime. Test doubles
 - **`should_anonymize(ctx, _session_id) -> bool`** — the `Internal` shorthand; every read
   path uses it. The `session_id` parameter is accepted and ignored: the decision is global
   on purpose, so nothing a session carries — above all its pipeline chain — can widen what
-  an agent sees. (The per-session `mcp_anonymize` map this replaced was mirrored from
-  `chain.includes('__pii_anonymizer')` by the frontend and therefore turned agent
-  anonymization *off* for the default chain.)
+  an agent sees.
 - **`redact_line(ctx, session_id, raw, max_chars) -> String`** / **`redact_lines(ctx,
   session_id, &mut [String], max_chars)`** — the choke points for raw log text leaving the
   backend. **Anonymize first, truncate second** — load-bearing order, so a redaction token
@@ -248,8 +239,8 @@ is the one definition of the official source — first-run seeding in `lib.rs` u
 ## Lock discipline
 
 A service function holds **at most one** `AppState` lock, never across an `.await`. A
-read needing two locks goes through `snapshot.rs`. Two documented, deliberate exceptions
-that predate the service layer and must stay as-is:
+read needing two locks goes through `snapshot.rs`. Two deliberate exceptions
+that must stay as-is:
 
 1. `pipeline_run_locks` is the **outermost** lock in `services::pipeline::run`, held for
    the whole run so two concurrent runs on the same session can't interleave writes to
@@ -325,7 +316,7 @@ test`, no extra flags, links against `services::testing`) — see
    `Result<Json<T>, ServiceError>` — `?` does the whole error mapping via `IntoResponse`.
    Append one entry to **both** `ROUTES` (the pinned literal near the top of
    `mcp_bridge/mod.rs`) and `router()`'s `.route(...)` chain, in the same relative
-   position — **both are append-only from Wave 1 on**; the `route_table_matches_expected`
+   position — **both are append-only**; the `route_table_matches_expected`
    test only catches the two drifting from each other, not from the live router (that's
    `tests/bridge_http.rs`'s `route_table_probe_every_route_resolves_through_the_live_router`,
    which also pins the total route count — bump it in the same change).
@@ -333,7 +324,7 @@ test`, no extra flags, links against `services::testing`) — see
    `app: AppHandle`, body `Ok(services::<domain>::fn(&ui_ctx(&app), ...)?)`, register in
    `lib.rs`'s `generate_handler!` list.
 
-## Wave-2 deviations worth remembering
+## Non-obvious behavior
 
 - **ADB streaming never writes `state_tracker_results`/`correlator_results`.** Tracker
   state during a live stream lives in `stream_tracker_state`, not the file-mode maps —
@@ -351,8 +342,7 @@ test`, no extra flags, links against `services::testing`) — see
 - **`total` in a search route means two different things.** `GET .../search` stops at
   `limit` (early-stop scan), so `total == returned`. `GET .../search_with_context` scans
   the whole requested range for an exact count, so `total` can exceed `returned`. This is
-  `services::search::SearchHitsRequest`'s `count_all_matches` knob, kept because the two
-  bridge handlers were written independently years apart — not yet unified. Don't assume
+  `services::search::SearchHitsRequest`'s `count_all_matches` knob. Don't assume
   `SearchHits.total` means the same thing across both routes without checking which one
   produced it.
 - **`GET /mcp/sessions/{id}/events`'s `Page.total` is the page's own length, not "how many
