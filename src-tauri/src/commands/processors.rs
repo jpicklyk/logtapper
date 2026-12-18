@@ -260,8 +260,7 @@ pipeline:
         let result = validate_processor(&proc);
         assert!(
             result.is_ok() || !result.as_ref().unwrap_err().contains("AddField"),
-            "AddField with empty script should not be rejected for AddField reason, got: {:?}",
-            result
+            "AddField with empty script should not be rejected for AddField reason, got: {result:?}"
         );
     }
 
@@ -291,7 +290,7 @@ pipeline:
     fn accepts_implemented_aggregate_count() {
         let proc = make_reporter_with_agg(AggType::Count);
         let result = validate_processor(&proc);
-        assert!(result.is_ok(), "Expected 'count' aggregate to be accepted, got: {:?}", result);
+        assert!(result.is_ok(), "Expected 'count' aggregate to be accepted, got: {result:?}");
     }
 
     // ── 4g. Accepts aggregate count_by ───────────────────────────────────────
@@ -300,6 +299,6 @@ pipeline:
     fn accepts_implemented_aggregate_count_by() {
         let proc = make_reporter_with_agg(AggType::CountBy);
         let result = validate_processor(&proc);
-        assert!(result.is_ok(), "Expected 'count_by' aggregate to be accepted, got: {:?}", result);
+        assert!(result.is_ok(), "Expected 'count_by' aggregate to be accepted, got: {result:?}");
     }
 }

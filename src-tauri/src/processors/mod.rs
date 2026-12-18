@@ -636,8 +636,7 @@ mod tests {
             let declared = p
                 .schema
                 .as_ref()
-                .map(|s| s.source_types.as_slice())
-                .unwrap_or(&[]);
+                .map_or(&[][..], |s| s.source_types.as_slice());
             assert!(
                 !declared.is_empty(),
                 "{} declares no schema.source_types — it would run against every \

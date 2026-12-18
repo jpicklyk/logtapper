@@ -345,7 +345,7 @@ mod tests {
         let repo = "jpicklyk/logtapper";
         let git_ref = "main";
         let entry_path = "processors/wifi_state.yaml";
-        let full_path = format!("marketplace/{}", entry_path);
+        let full_path = format!("marketplace/{entry_path}");
         let url = github_raw_url(repo, git_ref, &full_path);
         assert!(
             url.contains("/marketplace/processors/"),
@@ -364,7 +364,7 @@ mod tests {
         let repo = "jpicklyk/logtapper";
         let git_ref = "main";
         let entry_path = "packs/wifi-diagnostics.pack.yaml";
-        let full_path = format!("marketplace/{}", entry_path);
+        let full_path = format!("marketplace/{entry_path}");
         let url = github_raw_url(repo, git_ref, &full_path);
         assert!(
             url.contains("/marketplace/packs/"),
@@ -464,14 +464,12 @@ mod tests {
         // Must not double-prefix (using OS-agnostic check)
         assert!(
             !full_str.contains("marketplace/marketplace") && !full_str.contains("marketplace\\marketplace"),
-            "local path must not double-prefix marketplace: {}",
-            full_str
+            "local path must not double-prefix marketplace: {full_str}"
         );
         // Must end with the processor path
         assert!(
             full_str.ends_with("wifi_state.yaml"),
-            "local path must end with processor filename: {}",
-            full_str
+            "local path must end with processor filename: {full_str}"
         );
     }
 

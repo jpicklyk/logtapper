@@ -367,8 +367,7 @@ mod tests {
         let mappings = state.pii_mappings.unwrap();
         assert!(
             mappings.contains_key("10.0.0.5"),
-            "Expected IP 10.0.0.5 in saved mappings, got: {:?}",
-            mappings
+            "Expected IP 10.0.0.5 in saved mappings, got: {mappings:?}"
         );
         let saved_token = mappings.get("10.0.0.5").unwrap();
         // Token format is <IPv4-N>

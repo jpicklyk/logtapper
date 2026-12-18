@@ -195,7 +195,7 @@ impl FilterSession {
 
     /// Get a snapshot of the current matched line count.
     pub fn matched_count(&self) -> usize {
-        self.results.lock().map(|r| r.matched_lines.len()).unwrap_or(0)
+        self.results.lock().map_or(0, |r| r.matched_lines.len())
     }
 
     /// Get paginated results: offset..offset+count from the matched lines.

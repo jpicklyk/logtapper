@@ -1624,7 +1624,7 @@ mod tests {
 
         let (agent, _tmp2) = test_ctx()
             .agent("test")
-            .allowlist(tmp.path().to_path_buf())
+            .allowlist(tmp.path())
             .build();
         let loaded = load(&agent, &dest.to_string_lossy()).expect("inside allowlist");
         assert_eq!(loaded.workspace_name, "My Workspace");

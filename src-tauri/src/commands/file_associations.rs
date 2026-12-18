@@ -2,12 +2,14 @@ use serde::Serialize;
 use ts_rs::TS;
 
 /// Extensions that support dynamic (runtime) association toggling.
+#[cfg(target_os = "windows")]
 const DYNAMIC_EXTENSIONS: &[(&str, &str)] = &[
     ("log", "Log File"),
     ("txt", "Text File"),
 ];
 
 /// Build the ProgID for a given extension, e.g. `LogTapper.log`.
+#[cfg(target_os = "windows")]
 fn prog_id(ext: &str) -> String {
     format!("LogTapper.{ext}")
 }

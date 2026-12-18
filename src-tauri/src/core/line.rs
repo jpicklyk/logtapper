@@ -465,7 +465,7 @@ mod tests {
             is_streaming: false,
             sections: Arc::from(make_sections().as_slice()),
         };
-        let cloned = ctx.clone();
+        let cloned = ctx;
         assert_eq!(cloned.source_type, crate::core::session::SourceType::Bugreport);
         assert_eq!(cloned.sections.len(), 3);
     }

@@ -701,9 +701,7 @@ fn select_indices(sel: &LineSelection, range_start: usize, range_end: usize) -> 
         }
         LineSelection::Centered { line, count } => {
             let n = (*count).min(len);
-            let center_rel = line
-                .map(|l| l.saturating_sub(range_start))
-                .unwrap_or_else(|| len - 1);
+            let center_rel = line.map_or_else(|| len - 1, |l| l.saturating_sub(range_start));
             let start_rel = center_rel.saturating_sub(n / 2);
             let end_rel = (start_rel + n).min(len);
             (range_start + start_rel..range_start + end_rel).collect()

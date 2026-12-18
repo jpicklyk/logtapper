@@ -1289,7 +1289,7 @@ pipeline:
             source_line_num,
             tag: Arc::from(tag),
             message: Arc::from(message),
-            raw: Arc::from(format!("{} {}", tag, message).as_str()),
+            raw: Arc::from(format!("{tag} {message}").as_str()),
             pid: 0,
             tid: 0,
             timestamp: source_line_num as i64 * 1000,
@@ -1333,7 +1333,7 @@ pipeline:
         };
 
         let mut tracker_states = HashMap::new();
-        tracker_states.insert(tracker_id.clone(), cont_state);
+        tracker_states.insert(tracker_id, cont_state);
 
         let continuous = ContinuousStates {
             reporter_states: HashMap::new(),
@@ -1429,8 +1429,8 @@ pipeline:
             reporter_states: HashMap::new(),
             tracker_states: {
                 let mut m = HashMap::new();
-                m.insert(tracker_id.clone(), ContinuousTrackerState {
-                    current_state: initial_state.clone(),
+                m.insert(tracker_id, ContinuousTrackerState {
+                    current_state: initial_state,
                     transitions: Vec::new(),
                     last_processed_line: 0,
                 });

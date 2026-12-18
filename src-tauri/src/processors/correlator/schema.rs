@@ -175,7 +175,7 @@ correlate:
             FilterRule::TagMatch { tag_set, .. } => {
                 assert!(tag_set.is_empty(), "tag_set should be empty before prepare");
             }
-            other => panic!("Expected TagMatch rule, got {:?}", other),
+            other => panic!("Expected TagMatch rule, got {other:?}"),
         }
         def.prepare_tag_sets();
         // After prepare_tag_sets, tag_set should be populated

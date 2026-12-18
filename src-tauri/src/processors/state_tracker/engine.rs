@@ -307,7 +307,7 @@ mod tests {
             source_line_num,
             tag: Arc::from(tag),
             message: Arc::from(message),
-            raw: Arc::from(format!("{} {}", tag, message).as_str()),
+            raw: Arc::from(format!("{tag} {message}").as_str()),
             pid: 0,
             tid: 0,
             timestamp: source_line_num as i64 * 1000,

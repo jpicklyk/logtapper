@@ -16,8 +16,7 @@ use zip::write::SimpleFileOptions;
 pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// Compute SHA-256 hex digest of a string.
@@ -236,7 +235,7 @@ pub fn evict_old_workspaces(dir: &Path, keep: usize, app_state_path: &Path) {
         .collect();
 
     // Sort newest first.
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
 
     // Remove files beyond the keep limit.
     for (_, path) in files.iter().skip(keep) {

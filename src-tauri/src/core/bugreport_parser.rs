@@ -559,8 +559,7 @@ mod tests {
         assert_eq!(actual, expected);
         assert!(
             actual >= expected_ns(2026, 1, 1, 0, 0, 0, 0),
-            "timestamp should be in year 2026, got {}",
-            actual
+            "timestamp should be in year 2026, got {actual}"
         );
     }
 

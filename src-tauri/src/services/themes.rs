@@ -130,7 +130,7 @@ fn validate_theme(theme: &UserTheme) -> Result<(), ServiceError> {
             theme.tokens.len()
         )));
     }
-    let size = serde_json::to_vec(theme).map(|v| v.len()).unwrap_or(usize::MAX);
+    let size = serde_json::to_vec(theme).map_or(usize::MAX, |v| v.len());
     if size > MAX_THEME_BYTES {
         return Err(ServiceError::invalid_arg(format!(
             "theme exceeds the {MAX_THEME_BYTES}-byte size cap ({size} bytes)"
@@ -525,7 +525,7 @@ mod tests {
         for (i, value) in good_values.iter().enumerate() {
             let mut theme = sample("X");
             theme.tokens.clear();
-            theme.tokens.insert("--accent".to_string(), value.to_string());
+            theme.tokens.insert("--accent".to_string(), (*value).to_string());
             write(&ctx, &format!("slug-{i}"), theme).unwrap_or_else(|e| {
                 panic!("expected '{value}' to be accepted, got {e:?}")
             });

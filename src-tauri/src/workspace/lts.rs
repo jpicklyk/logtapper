@@ -615,16 +615,14 @@ mod tests {
 
         let before_write = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_millis() as i64);
 
         let sessions = vec![make_session("myfile.log", source_bytes.to_vec(), vec![], vec![], LtsSessionMeta::default())];
         write_lts(&zip_path, &sessions, &[], &[]).expect("write_lts");
 
         let after_write = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(i64::MAX);
+            .map_or(i64::MAX, |d| d.as_millis() as i64);
 
         let loaded = read_lts(&zip_path).expect("read_lts");
 
@@ -989,7 +987,7 @@ mod tests {
         assert_eq!(sess.session_meta.disabled_processor_ids, vec!["proc-y".to_string()]);
 
         assert_eq!(loaded.processor_manifest.processors.len(), 1);
-        assert_eq!(loaded.processor_yamls.get("proc-x").map(|s| s.as_str()), Some("id: proc-x\ntype: reporter\n"));
+        assert_eq!(loaded.processor_yamls.get("proc-x").map(std::string::String::as_str), Some("id: proc-x\ntype: reporter\n"));
     }
 
     /// V2: 2 sessions with different sources/bookmarks/analyses/meta.
@@ -1427,7 +1425,7 @@ mod tests {
         let sessions = vec![make_session("old.log", b"legacy data\n".to_vec(), vec![], vec![], LtsSessionMeta::default())];
         write_lts(&zip_path, &sessions, &[], &[]).expect("write_lts");
 
-        assert!(LTS_FORMAT_VERSION > 1, "test assumes there is an older version to downgrade to");
+        const { assert!(LTS_FORMAT_VERSION > 1, "test assumes there is an older version to downgrade to") };
         rewrite_manifest_format_version(&zip_path, LTS_FORMAT_VERSION - 1);
 
         let loaded = read_lts(&zip_path).expect("an older format_version must still be readable");

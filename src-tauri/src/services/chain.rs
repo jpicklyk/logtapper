@@ -356,7 +356,7 @@ pipeline:
     }
 
     fn strs(ids: &[&str]) -> Vec<String> {
-        ids.iter().map(|s| s.to_string()).collect()
+        ids.iter().map(|s| (*s).to_string()).collect()
     }
 
     // ── get ────────────────────────────────────────────────────────────────

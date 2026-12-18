@@ -662,7 +662,7 @@ mod tests {
 
     fn make_line(tag: &str, message: &str, level: LogLevel, line_num: usize) -> LineContext {
         LineContext {
-            raw: Arc::from(format!("01-01 00:00:00.000  123  456 {:?} {tag}: {message}", level).as_str()),
+            raw: Arc::from(format!("01-01 00:00:00.000  123  456 {level:?} {tag}: {message}").as_str()),
             timestamp: 1_000_000_000i64 * (line_num as i64 + 1),
             level,
             tag: Arc::from(tag),
@@ -1683,13 +1683,13 @@ pipeline:
         assert_eq!(result.emissions.len(), 3);
         // Attributed emission has the correct source and root_cause from Caused by:
         let get_field = |e: &Emission, key: &str| -> Option<String> {
-            e.fields.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.as_str()).map(|s| s.to_string())
+            e.fields.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.as_str()).map(std::string::ToString::to_string)
         };
         let stderr_emit = result.emissions.iter().find(|e| {
             get_field(e, "fatal").as_deref() == Some("false") ||
             e.fields.iter().any(|(k, v)| k == "fatal" && v == &JsonValue::Bool(false))
         }).and_then(|_| result.emissions.iter().find(|e| {
-            e.fields.iter().any(|(k, v)| k == "source" && v.as_str().map(|s| s.contains("servicemode")).unwrap_or(false))
+            e.fields.iter().any(|(k, v)| k == "source" && v.as_str().is_some_and(|s| s.contains("servicemode")))
         }));
         assert!(stderr_emit.is_some(), "attributed emission not found in {:?}", result.emissions);
         let root_cause = get_field(stderr_emit.unwrap(), "root_cause").unwrap_or_default();

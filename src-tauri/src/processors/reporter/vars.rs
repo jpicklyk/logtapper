@@ -149,6 +149,71 @@ fn default_value(decl: &VarDecl) -> Dynamic {
     }
 }
 
+fn yaml_to_dynamic(val: &serde_yaml::Value) -> Option<Dynamic> {
+    use serde_yaml::Value as Y;
+    Some(match val {
+        Y::Null => Dynamic::UNIT,
+        Y::Bool(b) => Dynamic::from(*b),
+        Y::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Dynamic::from(i)
+            } else {
+                Dynamic::from(n.as_f64()?)
+            }
+        }
+        Y::String(s) => Dynamic::from(s.clone()),
+        Y::Sequence(seq) => {
+            let arr: RhaiArray = seq
+                .iter()
+                .filter_map(yaml_to_dynamic)
+                .collect();
+            Dynamic::from(arr)
+        }
+        Y::Mapping(map) => {
+            let mut rmap = RhaiMap::new();
+            for (k, v) in map {
+                if let (Y::String(key), Some(dv)) = (k, yaml_to_dynamic(v)) {
+                    rmap.insert(key.as_str().into(), dv);
+                }
+            }
+            Dynamic::from(rmap)
+        }
+        Y::Tagged(_) => return None,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic → JSON for IPC
+// ---------------------------------------------------------------------------
+
+pub fn dynamic_to_json(val: &Dynamic) -> JsonValue {
+    if val.is_unit() {
+        JsonValue::Null
+    } else if let Ok(b) = val.as_bool() {
+        JsonValue::Bool(b)
+    } else if let Ok(i) = val.as_int() {
+        JsonValue::Number(i.into())
+    } else if let Ok(f) = val.as_float() {
+        if let Some(n) = serde_json::Number::from_f64(f) {
+            JsonValue::Number(n)
+        } else {
+            JsonValue::Null
+        }
+    } else if let Ok(s) = val.clone().into_string() {
+        JsonValue::String(s)
+    } else if let Some(arr) = val.read_lock::<RhaiArray>() {
+        JsonValue::Array(arr.iter().map(dynamic_to_json).collect())
+    } else if let Some(map) = val.read_lock::<RhaiMap>() {
+        let obj: serde_json::Map<_, _> = map
+            .iter()
+            .map(|(k, v)| (k.to_string(), dynamic_to_json(v)))
+            .collect();
+        JsonValue::Object(obj)
+    } else {
+        JsonValue::String(val.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,72 +386,5 @@ mod tests {
         store.update_from_rhai(&rhai_val);
         assert_eq!(store.get("x").unwrap().as_int().unwrap(), 5i64);
         assert!(store.get("new_key").is_none());
-    }
-}
-
-fn yaml_to_dynamic(val: &serde_yaml::Value) -> Option<Dynamic> {
-    use serde_yaml::Value as Y;
-    Some(match val {
-        Y::Null => Dynamic::UNIT,
-        Y::Bool(b) => Dynamic::from(*b),
-        Y::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                Dynamic::from(i)
-            } else if let Some(f) = n.as_f64() {
-                Dynamic::from(f)
-            } else {
-                return None;
-            }
-        }
-        Y::String(s) => Dynamic::from(s.clone()),
-        Y::Sequence(seq) => {
-            let arr: RhaiArray = seq
-                .iter()
-                .filter_map(yaml_to_dynamic)
-                .collect();
-            Dynamic::from(arr)
-        }
-        Y::Mapping(map) => {
-            let mut rmap = RhaiMap::new();
-            for (k, v) in map {
-                if let (Y::String(key), Some(dv)) = (k, yaml_to_dynamic(v)) {
-                    rmap.insert(key.as_str().into(), dv);
-                }
-            }
-            Dynamic::from(rmap)
-        }
-        Y::Tagged(_) => return None,
-    })
-}
-
-// ---------------------------------------------------------------------------
-// Dynamic → JSON for IPC
-// ---------------------------------------------------------------------------
-
-pub fn dynamic_to_json(val: &Dynamic) -> JsonValue {
-    if val.is_unit() {
-        JsonValue::Null
-    } else if let Ok(b) = val.as_bool() {
-        JsonValue::Bool(b)
-    } else if let Ok(i) = val.as_int() {
-        JsonValue::Number(i.into())
-    } else if let Ok(f) = val.as_float() {
-        if let Some(n) = serde_json::Number::from_f64(f) {
-            JsonValue::Number(n)
-        } else {
-            JsonValue::Null
-        }
-    } else if let Ok(s) = val.clone().into_string() {
-        JsonValue::String(s)
-    } else if let Some(arr) = val.read_lock::<RhaiArray>() {
-        JsonValue::Array(arr.iter().map(dynamic_to_json).collect())
-    } else if let Some(map) = val.read_lock::<RhaiMap>() {
-        let obj: serde_json::Map<_, _> = map
-            .iter()
-            .map(|(k, v)| (k.to_string(), dynamic_to_json(v)))
-            .collect();
-        JsonValue::Object(obj)
-    } else {
-        JsonValue::String(val.to_string())
     }
 }

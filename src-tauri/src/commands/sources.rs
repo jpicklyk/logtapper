@@ -229,7 +229,7 @@ mod tests {
             description: Some("WiFi diagnostics".to_string()),
             path: "packs/wifi.pack.yaml".to_string(),
             tags: vec!["wifi".to_string()],
-            sha256: "".to_string(),
+            sha256: String::new(),
             category: Some("network".to_string()),
             processor_ids: vec!["wifi-state".to_string(), "wlan-disconnect".to_string()],
         };
@@ -336,9 +336,8 @@ mod tests {
     fn processor_yaml_versions_match_index() {
         let (dir, index) = load_marketplace_index();
         for entry in &index.processors {
-            let yaml_str = match std::fs::read_to_string(dir.join(&entry.path)) {
-                Ok(s) => s,
-                Err(_) => continue,
+            let Ok(yaml_str) = std::fs::read_to_string(dir.join(&entry.path)) else {
+                continue;
             };
             let yaml: serde_yaml::Value = match serde_yaml::from_str(&yaml_str) {
                 Ok(v) => v,
@@ -362,9 +361,8 @@ mod tests {
     fn pack_yaml_versions_match_index() {
         let (dir, index) = load_marketplace_index();
         for entry in &index.packs {
-            let yaml_str = match std::fs::read_to_string(dir.join(&entry.path)) {
-                Ok(s) => s,
-                Err(_) => continue,
+            let Ok(yaml_str) = std::fs::read_to_string(dir.join(&entry.path)) else {
+                continue;
             };
             let pack = crate::processors::pack::parse_pack_yaml(&yaml_str)
                 .unwrap_or_else(|e| panic!("Pack '{}' failed to parse: {e}", entry.id));
@@ -380,9 +378,8 @@ mod tests {
     fn processor_source_types_match_index() {
         let (dir, index) = load_marketplace_index();
         for entry in &index.processors {
-            let yaml_str = match std::fs::read_to_string(dir.join(&entry.path)) {
-                Ok(s) => s,
-                Err(_) => continue,
+            let Ok(yaml_str) = std::fs::read_to_string(dir.join(&entry.path)) else {
+                continue;
             };
             let Ok(p) = crate::processors::AnyProcessor::from_yaml(&yaml_str) else {
                 continue;
@@ -401,9 +398,8 @@ mod tests {
         use crate::processors::AnyProcessor;
         let (dir, index) = load_marketplace_index();
         for entry in &index.processors {
-            let yaml_str = match std::fs::read_to_string(dir.join(&entry.path)) {
-                Ok(s) => s,
-                Err(_) => continue,
+            let Ok(yaml_str) = std::fs::read_to_string(dir.join(&entry.path)) else {
+                continue;
             };
             let result = AnyProcessor::from_yaml(&yaml_str);
             assert!(result.is_ok(), "Processor '{}' failed to parse: {}", entry.id, result.unwrap_err());

@@ -359,9 +359,8 @@ mod tests {
 
         // `AnalysisSession` is not `Debug`, so the guard cannot go through
         // `expect_err` — match the error out by hand instead.
-        let err = match crate::services::lock_svc(&state.sessions, "sessions") {
-            Ok(_) => panic!("a poisoned lock must fail closed"),
-            Err(e) => e,
+        let Err(err) = crate::services::lock_svc(&state.sessions, "sessions") else {
+            panic!("a poisoned lock must fail closed")
         };
         let (status, body) = rendered(err).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);

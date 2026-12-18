@@ -109,6 +109,6 @@ mod civil_date_tests {
         // Sanity bound only — this is a smoke test, not a determinism check
         // (the real value depends on wall-clock time at test run).
         let year = infer_current_year();
-        assert!(year >= 2024 && year < 2100, "unexpected inferred year: {year}");
+        assert!((2024..2100).contains(&year), "unexpected inferred year: {year}");
     }
 }
