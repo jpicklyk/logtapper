@@ -5,8 +5,9 @@ on:
     tags:
       - 'v*'
 
+# Read-only by default; the jobs that write the release say so themselves.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # One draft, created once, before any platform builds.
@@ -20,14 +21,18 @@ jobs:
   # same release and `tauri-action` merges `latest.json` as it goes.
   create-release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       release_id: ${{ steps.create.outputs.id }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
 
@@ -45,7 +50,7 @@ jobs:
 
       - name: Create the draft release
         id: create
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
         env:
           RELEASE_BODY: |
             **Windows (Chocolatey):** `choco install logtapper` from an elevated shell (installs for all users)
@@ -120,6 +125,8 @@ jobs:
 
   build:
     needs: create-release
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -158,11 +165,15 @@ jobs:
           fi
 
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          # Required when the action is pinned by SHA instead of the @stable ref.
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Remove local cargo config (hardcoded MSVC linker path)
@@ -177,7 +188,7 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
 
       - name: Setup Node.js
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
 
@@ -186,10 +197,13 @@ jobs:
         run: echo "" > .npmrc
 
       - name: Install frontend dependencies
-        run: npm install
+        run: npm ci
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          # The shipped sidecar embeds this Bun runtime; change it on purpose.
+          bun-version: 1.4.5
 
       - name: Build MCP sidecar binary
         shell: bash
@@ -197,7 +211,7 @@ jobs:
           BUN_TARGET: ${{ matrix.bun_target }}
         run: |
           cd mcp-server
-          bun install
+          bun install --frozen-lockfile
           bun run build:binary --target="$BUN_TARGET"
 
       - name: Rename MCP sidecar for Tauri target triple (Unix)
@@ -231,8 +245,14 @@ jobs:
         shell: pwsh
         run: Move-Item -Path mcp-server/dist/logtapper-mcp.exe -Destination mcp-server/dist/logtapper-mcp-${{ matrix.target }}.exe
 
+      # The frontend and the .mcpb bundle are built here, without secrets in the
+      # environment, instead of by `beforeBuildCommand` inside tauri-action, which
+      # holds the updater signing key. tauri.ci.conf.json removes that hook.
+      - name: Build frontend and MCP bundle
+        run: npm run build && npm run build:mcpb
+
       - name: Build and release
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Minisign key for the in-app updater (`bundle.createUpdaterArtifacts`).
@@ -254,6 +274,9 @@ jobs:
   verify-release:
     needs: [create-release, build]
     runs-on: ubuntu-latest
+    # Draft releases and their assets are only visible to a token that can write.
+    permissions:
+      contents: write
     steps:
       - name: Check latest.json and the assets the package managers need
         shell: bash

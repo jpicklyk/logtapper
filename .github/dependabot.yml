@@ -1,0 +1,13 @@
+# Keeps the SHA-pinned actions in .github/ current. Each bump arrives as a PR
+# that shows the new commit, so a moved tag can't change release code silently.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
