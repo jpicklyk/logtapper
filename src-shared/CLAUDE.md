@@ -3,10 +3,7 @@
 Everything here is plain TypeScript: no React, no Solid, no JSX. `src-solid/` imports it
 through the aliases in `solid.aliases.ts` (mirrored in `tsconfig.json` `paths`, pinned by
 `src-solid/aliases.test.ts`); nothing here imports a frontend. ESLint Block 2 enforces
-both directions.
-
-These modules were the shared half of the retired React app. They kept their
-unit tests, which run in the normal `npm test` suite.
+both directions. Their unit tests run in the normal `npm test` suite.
 
 ## Module map
 
@@ -32,7 +29,7 @@ unit tests, which run in the normal `npm test` suite.
 1. **No framework import, in either direction.** Not `react`, not `solid-js`, and never a
    path into `src-solid/`. A module that needs reactivity belongs in the frontend; what
    lives here is the part a second frontend could reuse unchanged.
-2. **Barrels are the public API** (CLAUDE.md principle 9). The bottom eight modules in the
+2. **Barrels are the public API.** The bottom eight modules in the
    table above are **barrel-only** from `src-solid/`: `from '@workspace'`, never
    `from '@workspace/restorePlan'` — ESLint Block 1 fails the deep path, and
    `solid.aliases.ts`'s `solidBarrelAliases` is the list both it and the test read.
