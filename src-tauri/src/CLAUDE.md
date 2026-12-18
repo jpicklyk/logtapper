@@ -57,7 +57,8 @@ Pinned by `src-tauri/tests/csp_config.rs` (`cargo test --test csp_config`). Devi
 
 **`devCsp` is not enforced by `npx tauri dev` on desktop** (the webview loads the Vite
 server directly, so no CSP header is sent). During desktop dev the markdown sanitizer
-(`src-solid/editor/sanitize.ts`) is the only thing between markdown content and the DOM —
+(`src-solid/editor/sanitizeSchema.ts`, applied in `renderMarkdown.ts`) is the only thing
+between markdown content and the DOM —
 never relax it on the assumption "CSP will catch it in dev". The CSP header **is** sent once
 the `custom-protocol` feature is active (`npx tauri build`, or
 `npx tauri build --debug --no-bundle`).
