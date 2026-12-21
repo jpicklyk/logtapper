@@ -121,7 +121,8 @@ fn check_workspace_id(workspace_id: &str) -> Result<(), ServiceError> {
 /// One saved session: its manifest entry, its bookmarks, and its pipeline meta.
 pub(crate) type SessionEntry = (LtwManifestSession, Vec<Bookmark>, SessionMeta);
 
-/// Snapshot all open sessions and their bookmarks from `AppState`.
+/// Snapshot all open sessions and their bookmarks from `AppState`, plus the
+/// workspace's unopened ones (see [`set_unopened_sessions`]).
 /// Acquires locks briefly: sessions once, bookmarks/meta once each.
 ///
 /// Analyses are workspace-owned (not keyed by session) and are not part of
@@ -173,6 +174,9 @@ pub(crate) fn collect_session_data(state: &AppState) -> Result<Vec<SessionEntry>
             ));
         }
     }
+    // Logs the workspace names that could not be opened. Every save goes
+    // through here, so a save can never drop them.
+    entries.extend(lock_svc(&state.unopened_sessions, "unopened_sessions")?.iter().cloned());
     Ok(entries)
 }
 
@@ -263,6 +267,14 @@ pub struct RestoreSessionOptions {
     pub analyses: Vec<AnalysisArtifact>,
     pub active_processor_ids: Vec<String>,
     pub disabled_processor_ids: Vec<String>,
+}
+
+/// One log a workspace names that could not be opened, as the `.ltw` holds it.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UnopenedSession {
+    pub session: LtwManifestSession,
+    pub data: LoadWorkspaceSessionData,
 }
 
 /// Options for [`rename_workspace`].
@@ -530,8 +542,12 @@ pub fn sync_envelope(
 /// switch wrote at its start. `autosave::flush` / `flush_now_blocking` then
 /// skip until the restore re-caches the envelope (which clears the window) or
 /// the window's deadline lapses.
+///
+/// The outgoing workspace's unopened logs are forgotten here, for the same
+/// reason its sessions close: they must not reach the incoming one's file.
 pub fn begin_switch(ctx: &ServiceCtx) -> Result<(), ServiceError> {
     autosave::begin_switch_suppression(ctx.state());
+    lock_svc(&ctx.state().unopened_sessions, "unopened_sessions")?.clear();
     ctx.journal("workspace.switch", None, "workspace switch started");
     Ok(())
 }
@@ -542,7 +558,7 @@ pub fn begin_switch(ctx: &ServiceCtx) -> Result<(), ServiceError> {
 
 /// Per-session artifact data returned as part of [`LoadWorkspaceResult`].
 /// Ordered to match `LoadWorkspaceResult::sessions` by index.
-#[derive(Debug, Clone, Serialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LoadWorkspaceSessionData {
     pub bookmarks: Vec<Bookmark>,
@@ -706,6 +722,91 @@ pub fn restore_session(
         bookmark_count: bm_count,
         analysis_count: an_count,
     })
+}
+
+/// Record the logs the open workspace names that could not be opened, replacing
+/// any recorded before. An empty list drops them from the workspace.
+///
+/// A `.ltw` is rewritten from what is open, so without this a drive that was
+/// unplugged at restore time would cost the workspace its entries, bookmarks
+/// and chains at the next autosave. [`collect_session_data`] writes them back
+/// unchanged, and [`reclaim_unopened`] restores them once the log opens.
+pub fn set_unopened_sessions(
+    ctx: &ServiceCtx,
+    unopened: Vec<UnopenedSession>,
+) -> Result<(), ServiceError> {
+    let mut entries = Vec::with_capacity(unopened.len());
+    for UnopenedSession { session, data } in unopened {
+        // Only a file from before analyses moved to the workspace has these. The
+        // writer no longer stores them per session, so they move now.
+        if !data.analyses.is_empty() {
+            // An entry that old may not record the session's id either; the
+            // analysis itself does.
+            let id = session
+                .expected_session_id
+                .clone()
+                .or_else(|| data.analyses[0].legacy_session_id.clone())
+                .unwrap_or_default();
+            crate::commands::files::restore_artifacts(ctx.state(), &id, vec![], data.analyses);
+        }
+        entries.push((
+            session,
+            data.bookmarks,
+            SessionMeta {
+                active_processor_ids: data.active_processor_ids,
+                disabled_processor_ids: data.disabled_processor_ids,
+            },
+        ));
+    }
+    *lock_svc(&ctx.state().unopened_sessions, "unopened_sessions")? = entries;
+    Ok(())
+}
+
+/// A log at `path` was just opened as `session_ids`. If the workspace was
+/// holding it as unopened, give the session its saved bookmarks and chain back.
+pub(crate) fn reclaim_unopened(
+    ctx: &ServiceCtx,
+    path: &str,
+    session_ids: &[&str],
+) -> Result<(), ServiceError> {
+    use crate::commands::bridge_access::canonical_compare_form;
+
+    let opened = canonical_compare_form(Path::new(path));
+    let reclaimed: Vec<SessionEntry> = {
+        let mut unopened = lock_svc(&ctx.state().unopened_sessions, "unopened_sessions")?;
+        if unopened.is_empty() {
+            return Ok(());
+        }
+        let (mine, rest) = std::mem::take(&mut *unopened).into_iter().partition(|(m, _, _)| {
+            m.file_path == path
+                || (opened.is_some() && canonical_compare_form(Path::new(&m.file_path)) == opened)
+        });
+        *unopened = rest;
+        mine
+    };
+    // A `.lts` has one entry per embedded session, told apart by id. A plain
+    // log has one entry, and its id differs if the file changed since the save.
+    let single = reclaimed.len() == 1;
+    for (manifest, bookmarks, meta) in reclaimed {
+        let expected = manifest.expected_session_id.as_deref();
+        let target = session_ids
+            .iter()
+            .find(|id| Some(**id) == expected)
+            .or_else(|| session_ids.first().filter(|_| single));
+        if let Some(id) = target {
+            restore_session(
+                ctx,
+                RestoreSessionOptions {
+                    session_id: (*id).to_string(),
+                    bookmarks,
+                    analyses: vec![],
+                    active_processor_ids: meta.active_processor_ids,
+                    disabled_processor_ids: meta.disabled_processor_ids,
+                },
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// One manifest entry's outcome inside [`load_and_restore`].
@@ -2318,6 +2419,126 @@ mod tests {
         let finished = &sink.events_named("workspace-agent-load")[1];
         assert_eq!(finished.payload["workspaceId"], envelope.workspace_id.as_str());
         assert!(finished.payload["warnings"][0].as_str().unwrap().contains("gone.log"));
+    }
+
+    /// Read `path` and hand its entry for `gone` over as unopened, the way the
+    /// desktop does after a restore in which that log failed to open.
+    fn hold_unopened(ctx: &ServiceCtx, path: &Path, gone: &str) {
+        let loaded = load(ctx, path.to_str().unwrap()).unwrap();
+        let unopened = loaded
+            .sessions
+            .into_iter()
+            .zip(loaded.session_data)
+            .filter(|(s, _)| s.file_path.ends_with(gone))
+            .map(|(session, data)| UnopenedSession { session, data })
+            .collect::<Vec<_>>();
+        assert_eq!(unopened.len(), 1);
+        set_unopened_sessions(ctx, unopened).unwrap();
+    }
+
+    fn bookmark_count(path: &Path, file: &str) -> usize {
+        let data = ltw_v4::read_ltw(path).unwrap();
+        let i = data.manifest.sessions.iter().position(|s| s.file_path.ends_with(file)).unwrap();
+        data.sessions[i].bookmarks.len()
+    }
+
+    /// `w.ltw` holds `here.log` and `usb.log`, which has a bookmark and a chain.
+    /// On return only `here.log` is open and `usb.log` is gone from disk.
+    async fn restored_without_usb_log(ctx: &ServiceCtx, dir: &Path) -> PathBuf {
+        let ltw = dir.join("w.ltw");
+        open_log(ctx, dir, "here.log").await;
+        let usb = open_log(ctx, dir, "usb.log").await;
+        restore_session(
+            ctx,
+            RestoreSessionOptions {
+                session_id: usb.clone(),
+                bookmarks: vec![crate::core::bookmark::Bookmark {
+                    id: "bm".to_string(),
+                    session_id: usb.clone(),
+                    line_number: 0,
+                    line_number_end: None,
+                    snippet: None,
+                    category: None,
+                    tags: None,
+                    label: "keep me".to_string(),
+                    note: String::new(),
+                    created_by: crate::core::bookmark::CreatedBy::User,
+                    created_at: 0,
+                }],
+                analyses: vec![],
+                active_processor_ids: vec!["proc-a".to_string()],
+                disabled_processor_ids: vec![],
+            },
+        )
+        .unwrap();
+        save(ctx, save_options(&ltw)).unwrap();
+        crate::services::sessions::close(ctx, &usb).unwrap();
+        std::fs::remove_file(dir.join("usb.log")).unwrap();
+        hold_unopened(ctx, &ltw, "usb.log");
+        ltw
+    }
+
+    #[tokio::test]
+    async fn a_save_keeps_a_log_that_could_not_be_opened() {
+        let (ctx, tmp) = test_ctx().build();
+        let ltw = restored_without_usb_log(&ctx, tmp.path()).await;
+
+        save(&ctx, save_options(&ltw)).unwrap();
+
+        assert_eq!(file_names(&ltw), ["here.log", "usb.log"]);
+        assert_eq!(bookmark_count(&ltw, "usb.log"), 1);
+    }
+
+    #[tokio::test]
+    async fn opening_the_missing_log_later_brings_back_its_bookmarks_once() {
+        let (ctx, tmp) = test_ctx().build();
+        let ltw = restored_without_usb_log(&ctx, tmp.path()).await;
+
+        let id = open_log(&ctx, tmp.path(), "usb.log").await;
+
+        assert_eq!(ctx.state().bookmarks.lock().unwrap()[&id][0].label, "keep me");
+        assert_eq!(ctx.state().session_pipeline_meta.lock().unwrap()[&id].active_processor_ids, ["proc-a"]);
+        save(&ctx, save_options(&ltw)).unwrap();
+        assert_eq!(file_names(&ltw), ["here.log", "usb.log"]);
+        // Closing it now is the user removing it, not a log that went missing.
+        crate::services::sessions::close(&ctx, &id).unwrap();
+        save(&ctx, save_options(&ltw)).unwrap();
+        assert_eq!(file_names(&ltw), ["here.log"]);
+    }
+
+    #[tokio::test]
+    async fn an_old_files_analyses_survive_when_their_log_is_missing() {
+        let (ctx, tmp) = test_ctx().build();
+        let ltw = restored_without_usb_log(&ctx, tmp.path()).await;
+        let loaded = load(&ctx, ltw.to_str().unwrap()).unwrap();
+        let mut session = loaded.sessions[0].clone();
+        session.expected_session_id = None;
+        let mut old = analysis("old");
+        old.legacy_session_id = Some("then".to_string());
+        let mut data = loaded.session_data[0].clone();
+        data.analyses = vec![old];
+
+        set_unopened_sessions(&ctx, vec![UnopenedSession { session, data }]).unwrap();
+        save(&ctx, save_options(&ltw)).unwrap();
+
+        let saved = load(&ctx, ltw.to_str().unwrap()).unwrap().analyses;
+        assert_eq!(saved.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["old"]);
+    }
+
+    #[tokio::test]
+    async fn unopened_logs_stay_out_of_the_next_workspace_and_can_be_dropped() {
+        let (ctx, tmp) = test_ctx().build();
+        let ltw = restored_without_usb_log(&ctx, tmp.path()).await;
+        set_unopened_sessions(&ctx, vec![]).unwrap();
+        save(&ctx, save_options(&ltw)).unwrap();
+        assert_eq!(file_names(&ltw), ["here.log"]);
+
+        let (ctx, tmp) = test_ctx().build();
+        restored_without_usb_log(&ctx, tmp.path()).await;
+        begin_switch(&ctx).unwrap();
+        let other = tmp.path().join("other.ltw");
+        save(&ctx, save_options(&other)).unwrap();
+        assert_eq!(file_names(&other), ["here.log"]);
     }
 
     /// A client that disconnects cancels the load. The desktop pauses autosave

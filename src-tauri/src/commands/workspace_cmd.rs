@@ -98,6 +98,16 @@ pub async fn restore_workspace_session(
     Ok(())
 }
 
+/// Record the logs the workspace names that could not be opened, so that saves
+/// keep them. See [`svc::set_unopened_sessions`].
+#[tauri::command]
+pub async fn set_unopened_workspace_sessions(
+    app: AppHandle,
+    sessions: Vec<svc::UnopenedSession>,
+) -> Result<(), String> {
+    Ok(svc::set_unopened_sessions(&ui_ctx(&app), sessions)?)
+}
+
 // ---------------------------------------------------------------------------
 // App state persistence
 // ---------------------------------------------------------------------------

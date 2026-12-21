@@ -188,8 +188,8 @@ pub struct AppState {
     pub session_pipeline_meta: Mutex<HashMap<String, crate::workspace::SessionMeta>>,
     /// Installed processor packs (packId -> PackMeta).
     pub packs: Mutex<Vec<PackMeta>>,
-    /// Path passed via CLI args at launch (double-click file association).
-    pub startup_file_path: Mutex<Option<String>>,
+    /// The file the app was launched with (double-click file association).
+    pub startup_file: Mutex<files::StartupFile>,
     /// Shutdown sender for the MCP HTTP bridge. Send `()` to stop the server.
     pub mcp_bridge_shutdown: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     /// The `logtapper-mcp --http` sidecar the app spawns alongside the bridge,
@@ -218,6 +218,9 @@ pub struct AppState {
     /// layout / chain). The background flusher merges it with a fresh session
     /// snapshot; `None` until the first frontend push (flush then log-and-skips).
     pub workspace_envelope: Mutex<Option<crate::workspace::autosave::WorkspaceEnvelope>>,
+    /// Logs the open workspace names that could not be opened, written back
+    /// unchanged by every save. See `services::workspace::set_unopened_sessions`.
+    pub unopened_sessions: Mutex<Vec<crate::services::workspace::SessionEntry>>,
     /// Q4 — sender to the background auto-save scheduler. Set during `lib.rs`
     /// setup once the `AppHandle` exists; `schedule_autosave` sends on it.
     pub autosave_tx: Mutex<Option<tokio::sync::mpsc::UnboundedSender<()>>>,
@@ -326,7 +329,7 @@ impl AppState {
             sources_load_notice: Mutex::new(None),
             session_pipeline_meta: Mutex::new(HashMap::new()),
             packs: Mutex::new(Vec::new()),
-            startup_file_path: Mutex::new(None),
+            startup_file: Mutex::new(files::StartupFile::Waiting(None)),
             mcp_bridge_shutdown: Mutex::new(None),
             mcp_http_server: Mutex::new(None),
             mcp_http_port: Mutex::new(mcp::MCP_HTTP_PORT),
@@ -335,6 +338,7 @@ impl AppState {
             pending_app_update: Mutex::new(None),
             lts_processor_yamls: Mutex::new(HashMap::new()),
             workspace_envelope: Mutex::new(None),
+            unopened_sessions: Mutex::new(Vec::new()),
             autosave_tx: Mutex::new(None),
             ltw_write_lock: Arc::new(Mutex::new(())),
             app_state_write_lock: Arc::new(Mutex::new(())),

@@ -42,13 +42,16 @@ import { buildRestoreOutcomes, pairArtifactsWithSessions, type RestorePlan } fro
 
 /** The one piece of IO the plan runner needs injected (tests stub it). */
 export interface RestoreIo {
-  /** Open one path; resolves to the session ids that load produced. */
-  openPath(path: string): Promise<string[]>;
+  /** Open one path, as `sourceType` when the workspace recorded an override;
+   *  resolves to the session ids that load produced. */
+  openPath(path: string, sourceType?: string): Promise<string[]>;
 }
 
 export interface RestoreOutcome {
   /** Session ids in plan order, flattened — the tab strip's restore order. */
   sessionIds: string[];
+  /** Paths that did not open. */
+  failedPaths: string[];
   /** Plan warnings plus pairing/load failures, ready to surface to the user. */
   warnings: string[];
 }
@@ -68,12 +71,14 @@ export async function runRestorePlan(
   const warnings = [...plan.warnings];
   const producedPerLoad: string[][] = [];
   const sessionIds: string[] = [];
+  const failedPaths: string[] = [];
 
   for (const load of plan.loads) {
     let produced: string[] = [];
     try {
-      produced = await io.openPath(load.path);
+      produced = await io.openPath(load.path, load.sourceType);
     } catch (e) {
+      failedPaths.push(load.path);
       warnings.push(`Failed to reopen "${load.path}": ${String(e)}`);
     }
     producedPerLoad.push(produced);
@@ -102,5 +107,5 @@ export async function runRestorePlan(
     }),
   );
 
-  return { sessionIds, warnings };
+  return { sessionIds, failedPaths, warnings };
 }

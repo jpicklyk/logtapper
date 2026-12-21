@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::sync::Arc;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::commands::{lock_or_err, AppState};
 use crate::core::line::{LineRequest, SearchQuery, SearchSummary};
@@ -434,10 +434,54 @@ pub fn write_text_file(path: String, content: String) -> Result<(), String> {
 // get_startup_file
 // ---------------------------------------------------------------------------
 
+/// A file the OS asked the app to open, before and after the frontend is up.
+///
+/// macOS delivers a double-clicked file as an event even at launch, before any
+/// listener exists, so until the frontend asks the file has to wait here.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StartupFile {
+    /// The frontend has not asked yet. Holds the file it will be given.
+    Waiting(Option<String>),
+    /// The frontend has asked, and listens for `open-file` from now on.
+    Taken,
+}
+
+impl StartupFile {
+    fn take(&mut self) -> Option<String> {
+        match std::mem::replace(self, StartupFile::Taken) {
+            StartupFile::Waiting(path) => path,
+            StartupFile::Taken => None,
+        }
+    }
+
+    /// Hold `path` for the frontend, or give it back to be sent as an event.
+    fn offer(&mut self, path: String) -> Option<String> {
+        match self {
+            StartupFile::Waiting(slot) => {
+                *slot = Some(path);
+                None
+            }
+            StartupFile::Taken => Some(path),
+        }
+    }
+}
+
+/// Hand a file the OS asked to open to the frontend.
+pub fn deliver_open_file(app: &AppHandle, path: String) {
+    let state = app.state::<std::sync::Arc<AppState>>();
+    let to_emit = state
+        .startup_file
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .offer(path);
+    if let Some(path) = to_emit {
+        let _ = app.emit("open-file", path);
+    }
+}
+
 #[tauri::command]
 pub fn get_startup_file(state: State<'_, std::sync::Arc<AppState>>) -> Result<Option<String>, String> {
-    let mut sp = lock_or_err(&state.startup_file_path, "startup_file_path")?;
-    Ok(sp.take())
+    Ok(lock_or_err(&state.startup_file, "startup_file")?.take())
 }
 
 // ---------------------------------------------------------------------------
@@ -985,16 +1029,13 @@ mod tests {
             "stale session ID must not remain after restore");
     }
 
-    // This test validates that load_lts_file_inner returns one LoadResult per session
-    // embedded in the .lts file. It is marked #[ignore] because constructing a Tauri
-    // AppHandle for processor resolution and event emission is not possible in unit tests.
-    //
-    // Manual verification: open a multi-session .lts file in the app and confirm that
-    // N tabs are registered (one per session) and each tab shows the correct source.
     #[test]
-    #[ignore = "requires Tauri AppHandle — run as integration test with the running app"]
-    fn load_lts_file_inner_returns_one_result_per_session() {
-        // Intentionally empty — serves as a documentation stub for future integration test.
+    fn a_file_opened_before_the_frontend_is_up_waits_for_it() {
+        let mut slot = StartupFile::Waiting(None);
+        assert_eq!(slot.offer("a.ltw".to_string()), None);
+        assert_eq!(slot.take().as_deref(), Some("a.ltw"));
+        assert_eq!(slot.offer("b.ltw".to_string()).as_deref(), Some("b.ltw"));
+        assert_eq!(slot.take(), None);
     }
 
     // -------------------------------------------------------------------------

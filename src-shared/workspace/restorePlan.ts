@@ -92,6 +92,11 @@ export function isLts(path: string): boolean {
   return path.toLowerCase().endsWith('.lts');
 }
 
+/** Whether `path` is a `.ltw` (LogTapper workspace) file. Case-insensitive. */
+export function isLtw(path: string): boolean {
+  return path.toLowerCase().endsWith('.ltw');
+}
+
 /**
  * Core planner shared by both entry points. `applyLtwViewState` is supplied by
  * the caller so the explicit-open path can force it true while startup gates it

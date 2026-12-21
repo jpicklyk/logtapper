@@ -1,7 +1,7 @@
 /** @jsxImportSource solid-js */
 import { Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack } from 'solid-js';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { onCatalogUpdate } from '@bridge/events';
+import { onCatalogUpdate, onOpenFile } from '@bridge/events';
 import {
   CacheManager,
   DataSourceRegistry,
@@ -526,8 +526,22 @@ export function App(props: AppProps) {
   // the user never saw. It goes on the same error line every other failure
   // uses; `workspace.warnings()` still carries the per-file detail.
   onMount(() => {
-    void workspace
-      .hydrate()
+    // Files the OS hands over while the app runs, one at a time and only after
+    // the startup restore: each may replace the whole workspace. Registered
+    // first, because the backend sends events from the moment startup asks for
+    // the file the app was launched with.
+    let fileQueue: Promise<void> = Promise.resolve();
+    const unlistenOpenFile = onOpenFile((path) => {
+      fileQueue = fileQueue
+        .then(() => workspace.openFile(path))
+        .catch((e: unknown) => actions.reportError(`Could not open ${path}: ${String(e)}`));
+    });
+    onCleanup(() => void unlistenOpenFile.then((un) => un()).catch(() => undefined));
+
+    fileQueue = Promise.all([
+      workspace.hydrate(),
+      unlistenOpenFile.catch((e: unknown) => actions.reportError(String(e))),
+    ])
       .then(() => workspace.startupRestore())
       .catch((e: unknown) => actions.reportError(`Workspace restore failed: ${String(e)}`));
 

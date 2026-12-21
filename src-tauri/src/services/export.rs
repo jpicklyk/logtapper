@@ -1108,4 +1108,57 @@ mod tests {
         assert_eq!(err.code(), "CONFLICT");
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "the user's file");
     }
+
+    /// The export and the import are each tested on their own; this is the file
+    /// one writes going through the other.
+    #[tokio::test]
+    async fn an_exported_bundle_reopens_with_the_same_lines_and_bookmarks() {
+        use crate::commands::files::restore_artifacts;
+        let lines_of = |ctx: &ServiceCtx, id: &str| -> Vec<String> {
+            let sessions = ctx.state().sessions.lock().unwrap();
+            let source = sessions[id].primary_source().unwrap();
+            (0..source.total_lines()).map(|i| source.raw_line(i).unwrap().to_string()).collect()
+        };
+        let (ctx, tmp) = test_ctx().anonymizer_mode(AnonymizerMode::None).build();
+        let mut exported = Vec::new();
+        for (name, body) in [("one.log", "alpha\nbeta\ngamma\n"), ("two.log", "delta\n")] {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            let opened = crate::services::sessions::open(ctx.clone(), path.to_str().unwrap(), None)
+                .await
+                .unwrap();
+            let id = opened[0].session_id.clone();
+            let bookmark = crate::core::bookmark::Bookmark {
+                id: format!("bm-{name}"),
+                session_id: id.clone(),
+                line_number: 0,
+                line_number_end: None,
+                snippet: None,
+                category: None,
+                tags: None,
+                label: name.to_string(),
+                note: String::new(),
+                created_by: crate::core::bookmark::CreatedBy::User,
+                created_at: 0,
+            };
+            restore_artifacts(ctx.state(), &id, vec![bookmark], vec![]);
+            exported.push((name.to_string(), lines_of(&ctx, &id)));
+        }
+        let dest = tmp.path().join("bundle.lts");
+        run(ctx, ExportAllOptions { include_bookmarks: true, ..options_for(&dest) }).await.unwrap();
+
+        let (fresh, _tmp) = test_ctx().build();
+        let opened = crate::services::sessions::open(fresh.clone(), dest.to_str().unwrap(), None)
+            .await
+            .unwrap();
+        let mut imported: Vec<(String, Vec<String>)> = opened
+            .iter()
+            .map(|r| {
+                let label = fresh.state().bookmarks.lock().unwrap()[&r.session_id][0].label.clone();
+                (label, lines_of(&fresh, &r.session_id))
+            })
+            .collect();
+        imported.sort();
+        assert_eq!(imported, exported);
+    }
 }

@@ -207,6 +207,9 @@ vi.mock('@bridge/commands', () => ({
   updateAllFromSource: vi.fn(() => Promise.resolve([])),
   saveSourcesToDisk: vi.fn(() => Promise.resolve()),
 }));
+const { openFileListeners } = vi.hoisted(() => ({
+  openFileListeners: [] as ((path: string) => void)[],
+}));
 vi.mock('@bridge/events', () => ({
   onActivity: vi.fn(() => Promise.resolve(() => {})),
   onAgentRequest: vi.fn(() => Promise.resolve(() => {})),
@@ -228,6 +231,10 @@ vi.mock('@bridge/events', () => ({
   onBookmarkUpdate: vi.fn(() => Promise.resolve(() => {})),
   onWatchMatch: vi.fn(() => Promise.resolve(() => {})),
   onWatchUpdate: vi.fn(() => Promise.resolve(() => {})),
+  onOpenFile: vi.fn((cb: (path: string) => void) => {
+    openFileListeners.push(cb);
+    return Promise.resolve(() => {});
+  }),
   onWorkspaceAgentLoad: vi.fn(() => Promise.resolve(() => {})),
   onWorkspaceListChanged: vi.fn(() => Promise.resolve(() => {})),
   onWorkspaceAutoSaved: vi.fn(() => Promise.resolve(() => {})),
@@ -784,6 +791,27 @@ describe('App — a failing workspace restore is reported, not swallowed', () =>
     render(() => <App />);
     await waitFor(() => expect(screen.getByTestId('workspace-first-run')).toBeTruthy());
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
+// ── Files the OS hands over while the app runs ───────────────────────────────
+
+describe('App — a double-clicked file while running', () => {
+  it('is opened, and a failure is shown', async () => {
+    const { loadLogFile, loadWorkspaceV4 } = await import('@bridge/commands');
+    vi.mocked(loadLogFile).mockReset();
+    vi.mocked(loadLogFile).mockRejectedValue(new Error('drive not mounted'));
+    vi.mocked(loadWorkspaceV4).mockRejectedValueOnce(new Error('not a zip'));
+    openFileListeners.length = 0;
+    localStorage.clear(); // the tabs earlier tests left for the startup restore
+    render(() => <App />);
+
+    openFileListeners[0]!('/clicked.log');
+    await waitFor(() => expect(vi.mocked(loadLogFile).mock.calls[0]?.[0]).toBe('/clicked.log'));
+    openFileListeners[0]!('/clicked.ltw');
+    await waitFor(() => expect(loadWorkspaceV4).toHaveBeenCalledWith('/clicked.ltw'));
+    expect((await screen.findByText(/Could not open \/clicked\.ltw.*not a zip/)).textContent).toBeTruthy();
+    expect(loadLogFile).toHaveBeenCalledTimes(1);
   });
 });
 

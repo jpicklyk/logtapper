@@ -161,6 +161,7 @@ export type { TrackerMode } from './TrackerMode';
 export type { TrackerSummary } from './TrackerSummary';
 export type { TransitionEntry } from './TransitionEntry';
 export type { Truncated } from './Truncated';
+export type { UnopenedSession } from './UnopenedSession';
 export type { UpdateAvailable } from './UpdateAvailable';
 export type { UpdateCheckResult } from './UpdateCheckResult';
 export type { UpdateResult } from './UpdateResult';
