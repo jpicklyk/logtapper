@@ -280,13 +280,12 @@ describe('createLiveStreamStore', () => {
     disposeSessions();
   });
 
-  it('pass-through commands (processors, trackers, transformers, save, pids) carry their exact arguments', async () => {
+  it('pass-through commands (processors, trackers, transformers, save) carry their exact arguments', async () => {
     const { sessions, dispose: disposeSessions } = makeSessionStore();
     const updateStreamProcessors = vi.fn(() => Promise.resolve());
     const updateStreamTrackers = vi.fn(() => Promise.resolve());
     const updateStreamTransformers = vi.fn(() => Promise.resolve());
     const saveLiveCapture = vi.fn(() => Promise.resolve(42));
-    const getPackagePids = vi.fn(() => Promise.resolve([111, 222]));
 
     const store = createLiveStreamStore({
       cacheManager: makeCacheController(),
@@ -297,7 +296,6 @@ describe('createLiveStreamStore', () => {
         updateStreamTrackers,
         updateStreamTransformers,
         saveLiveCapture,
-        getPackagePids,
       },
     });
 
@@ -313,9 +311,6 @@ describe('createLiveStreamStore', () => {
 
     await expect(store.saveCapture('s1', 'C:/out.log')).resolves.toBe(42);
     expect(saveLiveCapture).toHaveBeenCalledWith('s1', 'C:/out.log');
-
-    await expect(store.resolvePackagePids('emulator-5554', 'com.example')).resolves.toEqual([111, 222]);
-    expect(getPackagePids).toHaveBeenCalledWith('emulator-5554', 'com.example');
 
     store.dispose();
     disposeSessions();

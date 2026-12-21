@@ -19,6 +19,7 @@ const bridge = vi.hoisted(() => ({
   cancelFilter: vi.fn(() => Promise.resolve()),
   closeFilter: vi.fn(() => Promise.resolve()),
   getLines: vi.fn(),
+  getPackagePids: vi.fn(),
 }));
 
 vi.mock('@bridge/commands', () => bridge);
@@ -38,9 +39,11 @@ function emptySummary(): SearchSummary {
  *  Invalidation semantics are `queryStore.test.ts`'s job, not this component's. */
 function createTestStore(initial: Partial<QueryState> = {}): QueryStore {
   let state: QueryState = { ...DEFAULT_QUERY_STATE, ...initial };
+  const pids = new Map<string, number[]>();
   return {
     state: () => state,
     update: (_sid, patch) => { state = { ...state, ...patch }; },
+    packagePids: () => pids,
     clear: () => { state = { ...DEFAULT_QUERY_STATE }; },
     searchQueryProvider: () =>
       state.mode === 'search' && state.text.trim() ? toSearchQuery(state) : null,
@@ -63,6 +66,7 @@ function createPerSessionStore(initial: Record<string, Partial<QueryState>>): Qu
   return {
     state: stateFor,
     update: (sid, patch) => { states.set(sid, { ...stateFor(sid), ...patch }); },
+    packagePids: () => new Map(),
     clear: (sid) => { states.delete(sid); },
     searchQueryProvider: (sid) => {
       const state = stateFor(sid);
@@ -106,6 +110,35 @@ describe('QueryBar', () => {
     bridge.createFilter.mockReset();
     bridge.getFilteredLines.mockReset();
     bridge.getLines.mockReset();
+    bridge.getPackagePids.mockReset();
+  });
+
+  it('package: on a saved log shows why it cannot work', async () => {
+    bridge.getPackagePids.mockRejectedValue('package: only works on a device capture.');
+    mount({ store: createTestStore({ mode: 'filter', expr: 'package:com.example' }) });
+    expect(await screen.findByText(/only works on a device capture/)).toBeTruthy();
+    expect(bridge.getPackagePids).toHaveBeenCalledWith('s1', 'com.example');
+  });
+
+  it('polls for app restarts only while the session is live', async () => {
+    vi.useFakeTimers();
+    try {
+      bridge.getPackagePids.mockResolvedValue([42]);
+      bridge.getLines.mockResolvedValue({ totalLines: 0, lines: [] });
+      const [live, setLive] = createSignal(true);
+      const store = createTestStore({ mode: 'filter', expr: 'package:com.example' });
+      const controller = createViewerController({ focusSession: () => {} });
+      render(() => <QueryBar sessionId="s1" store={store} controller={controller} live={live()} />);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(bridge.getPackagePids).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(bridge.getPackagePids).toHaveBeenCalledTimes(2);
+      setLive(false);
+      await vi.advanceTimersByTimeAsync(9000);
+      expect(bridge.getPackagePids).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('starts in search mode with the search input visible', () => {

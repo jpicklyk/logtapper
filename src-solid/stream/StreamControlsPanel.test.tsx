@@ -49,7 +49,6 @@ function fakeStore(overrides: { devices?: AdbDevice[]; status?: StreamSessionSta
     updateProcessors: vi.fn(() => Promise.resolve()),
     updateTrackers: vi.fn(() => Promise.resolve()),
     updateTransformers: vi.fn(() => Promise.resolve()),
-    resolvePackagePids: vi.fn(() => Promise.resolve([])),
     saveCapture: vi.fn(() => Promise.resolve(10)),
     dispose: vi.fn(),
   };

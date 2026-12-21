@@ -121,11 +121,13 @@ export function updateStreamTransformers(
   return invoke('update_stream_transformers', { sessionId, transformerIds });
 }
 
+/** Pids of `packageName` on the device `sessionId` captures from. Rejects for a
+ *  session that is not a device capture. */
 export function getPackagePids(
-  deviceSerial: string,
+  sessionId: string,
   packageName: string,
 ): Promise<number[]> {
-  return invoke('get_package_pids', { deviceSerial, packageName });
+  return invoke('get_package_pids', { sessionId, packageName });
 }
 
 // ---------------------------------------------------------------------------

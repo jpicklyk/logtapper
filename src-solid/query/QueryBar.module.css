@@ -168,3 +168,8 @@
   color: var(--danger);
   font-size: 11px;
 }
+
+.notice {
+  color: var(--text-subtle);
+  font-size: 11px;
+}

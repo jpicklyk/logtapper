@@ -68,11 +68,17 @@ export interface FilterScanDeps {
   /** Window size for the full-JS fallback's `getLines` reads. */
   pageSize?: number;
   /**
-   * Resolve `package:` names to PIDs (ADB only). Absent — the app's file mode —
-   * leaves the map empty, exactly like React with no stream device serial: a
-   * `package:` atom then matches nothing.
+   * Resolve `package:` names to the pids running on the capture's device right
+   * now. A rejection (a saved log has no device to ask) fails the expression
+   * visibly rather than letting the atom match nothing.
    */
   resolvePackagePids?: (names: string[]) => Promise<Map<string, number[]>>;
+  /**
+   * Every pid seen per package so far, added to and never pruned: lines an app
+   * logged before it restarted still belong to it. Pass the session's own map
+   * (`QueryStore.packagePids`) so that history outlives this instance.
+   */
+  packagePids?: Map<string, number[]>;
 }
 
 /** Default `getLines` window for the fallback scan. Matches React's `BATCH`. */
@@ -102,6 +108,9 @@ export class FilterScan {
   readonly error: Accessor<string | null>;
   /** A `FilterParseError` from the expression itself. */
   readonly parseError: Accessor<string | null>;
+  /** Something the user should know about an otherwise working filter, such as
+   *  a `package:` whose app is not running. */
+  readonly notice: Accessor<string | null>;
   /**
    * The matched set. `null` = no filter active (render everything).
    *
@@ -120,6 +129,7 @@ export class FilterScan {
   private readonly setTotal: (v: number) => void;
   private readonly setError: (v: string | null) => void;
   private readonly setParseError: (v: string | null) => void;
+  private readonly setNotice: (v: string | null) => void;
   private readonly setLines: (v: Set<number> | null) => void;
   private readonly disposeRoot: () => void;
 
@@ -130,8 +140,11 @@ export class FilterScan {
   private readonly guard: GenerationGuard = createGenerationGuard();
   private activeFilterId: string | null = null;
   private unlisten: (() => void) | null = null;
-  /** Resolved `package:` → pids, cached across expressions like React's ref. */
-  private readonly packagePids = new Map<string, number[]>();
+  /** See {@link FilterScanDeps.packagePids}. */
+  private readonly packagePids: Map<string, number[]>;
+  /** What the committed expression scans, for {@link refreshPackagePids}. */
+  private sessionId: string | null = null;
+  private refreshing = false;
   private disposed = false;
 
   /**
@@ -167,6 +180,7 @@ export class FilterScan {
   constructor(deps: FilterScanDeps) {
     this.deps = deps;
     this.pageSize = deps.pageSize ?? DEFAULT_PAGE_SIZE;
+    this.packagePids = deps.packagePids ?? new Map();
 
     const state = createRoot((disposeRoot) => {
       const [phase, setPhase] = createSignal<FilterScanPhase>('idle');
@@ -174,12 +188,13 @@ export class FilterScan {
       const [total, setTotal] = createSignal(0);
       const [error, setError] = createSignal<string | null>(null);
       const [parseError, setParseError] = createSignal<string | null>(null);
+      const [notice, setNotice] = createSignal<string | null>(null);
       // `equals: false`: `flush()` republishes the *same* mutated Set (M9), so
       // reference equality would swallow every update after the first.
       const [lines, setLines] = createSignal<Set<number> | null>(null, { equals: false });
       return {
         phase, setPhase, matched, setMatched, total, setTotal,
-        error, setError, parseError, setParseError, lines, setLines,
+        error, setError, parseError, setParseError, notice, setNotice, lines, setLines,
         disposeRoot,
       };
     });
@@ -189,12 +204,14 @@ export class FilterScan {
     this.total = state.total;
     this.error = state.error;
     this.parseError = state.parseError;
+    this.notice = state.notice;
     this.lines = state.lines;
     this.setPhase = state.setPhase;
     this.setMatched = state.setMatched;
     this.setTotal = state.setTotal;
     this.setError = state.setError;
     this.setParseError = state.setParseError;
+    this.setNotice = state.setNotice;
     this.setLines = state.setLines;
     this.disposeRoot = state.disposeRoot;
   }
@@ -213,6 +230,7 @@ export class FilterScan {
     // matters.
     this.committedAst = null;
     this.merged = new Set();
+    this.setNotice(null);
 
     if (!expr || !expr.trim()) {
       this.teardownBackendFilter();
@@ -250,20 +268,74 @@ export class FilterScan {
     // `filterAstRef.current = ast` (set before its own `await Promise.all(…)`
     // for the same reason).
     this.committedAst = ast;
+    this.sessionId = sessionId;
 
-    if (this.deps.resolvePackagePids) {
-      const unresolved = extractPackageNames(ast).filter((p) => !this.packagePids.has(p));
-      if (unresolved.length > 0) {
-        try {
-          const resolved = await this.deps.resolvePackagePids(unresolved);
-          for (const [pkg, pids] of resolved) this.packagePids.set(pkg, pids);
-        } catch {
-          for (const pkg of unresolved) this.packagePids.set(pkg, []);
-        }
+    const names = extractPackageNames(ast);
+    if (this.deps.resolvePackagePids && names.length > 0) {
+      // Asked every time, never answered from the map: a pid is only valid for
+      // as long as that run of the app.
+      try {
+        const resolved = await this.deps.resolvePackagePids(names);
         if (!this.guard.isCurrent(gen)) return;
+        this.addPackagePids(resolved);
+        this.setNotice(this.notRunningNotice(names));
+      } catch (e) {
+        if (!this.guard.isCurrent(gen)) return;
+        const message = e instanceof Error ? e.message : String(e);
+        if (names.some((n) => !this.packagePids.get(n)?.length)) {
+          this.teardownBackendFilter();
+          this.failScan(message);
+          return;
+        }
+        // The device is gone (a stopped capture, usually), but this session
+        // already learned the app's pids, so the filter still works.
+        this.setNotice(`Using the process ids already seen: ${message}`);
       }
     }
 
+    await this.scan(sessionId, gen, ast);
+  }
+
+  /**
+   * Ask the device again for the committed expression's `package:` pids, and
+   * rescan if an app has a pid not seen before. An app that restarts gets a new
+   * pid, and the lines it logged since then were matched against the old one.
+   *
+   * The caller decides when to poll. A no-op without a `package:` atom or while
+   * a scan is running. The published lines stay up until the rescan replaces
+   * them.
+   */
+  async refreshPackagePids(): Promise<void> {
+    const ast = this.committedAst;
+    const sessionId = this.sessionId;
+    const { resolvePackagePids } = this.deps;
+    if (!ast || sessionId === null || !resolvePackagePids || this.refreshing) return;
+    if (untrack(this.phase) !== 'done') return;
+    const names = extractPackageNames(ast);
+    if (names.length === 0) return;
+
+    const gen = this.guard.current();
+    this.refreshing = true;
+    let grew = false;
+    try {
+      const resolved = await resolvePackagePids(names);
+      if (!this.guard.isCurrent(gen)) return;
+      grew = this.addPackagePids(resolved);
+      this.setNotice(this.notRunningNotice(names));
+    } catch (e) {
+      if (!this.guard.isCurrent(gen)) return;
+      this.setNotice(`Could not check for app restarts: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      this.refreshing = false;
+    }
+    if (!grew) return;
+    const next = this.guard.bump();
+    this.merged = new Set();
+    await this.scan(sessionId, next, ast);
+  }
+
+  /** Scan everything the session holds for `ast`, as generation `gen`. */
+  private async scan(sessionId: string, gen: number, ast: FilterNode): Promise<void> {
     // Cancel any previous backend filter before starting a new one.
     this.teardownBackendFilter();
     batch(() => {
@@ -370,18 +442,7 @@ export class FilterScan {
       // the parse errors — a rejection the user can't see is no better than the
       // silent zero-match scan it replaced.
       if (!this.guard.isCurrent(gen)) return;
-      // No filter ends up active for this generation — clear the committed AST
-      // too, not just the displayed lines, so a live batch arriving after this
-      // rejection has nothing to match against (see `currentFilter()`'s
-      // contract: `null` on any parse/backend error, not just while idle).
-      this.committedAst = null;
-      this.merged = new Set();
-      batch(() => {
-        this.clearLines();
-        this.setMatched(0);
-        this.setError(e instanceof Error ? e.message : String(e));
-        this.setPhase('error');
-      });
+      this.failScan(e instanceof Error ? e.message : String(e));
       return;
     }
 
@@ -547,6 +608,43 @@ export class FilterScan {
 
   // ── Internals ───────────────────────────────────────────────────────────
 
+  /** Merge newly resolved pids in. True when any package gained one. */
+  private addPackagePids(resolved: Map<string, number[]>): boolean {
+    let grew = false;
+    for (const [name, pids] of resolved) {
+      const known = this.packagePids.get(name) ?? [];
+      const added = pids.filter((pid) => !known.includes(pid));
+      if (added.length === 0) continue;
+      this.packagePids.set(name, [...known, ...added]);
+      grew = true;
+    }
+    return grew;
+  }
+
+  private notRunningNotice(names: string[]): string | null {
+    const missing = names.filter((n) => !this.packagePids.get(n)?.length);
+    if (missing.length === 0) return null;
+    return `No process found for ${missing.join(', ')}. Check the name, or start the app.`;
+  }
+
+  /**
+   * End the current generation with a visible error. No filter ends up active,
+   * so the committed AST goes too, not just the displayed lines: a live batch
+   * arriving afterwards has nothing to match against (see `currentFilter()`'s
+   * contract: `null` on any parse/backend error, not just while idle).
+   */
+  private failScan(message: string): void {
+    this.committedAst = null;
+    this.merged = new Set();
+    batch(() => {
+      this.clearLines();
+      this.setMatched(0);
+      this.setParseError(null);
+      this.setError(message);
+      this.setPhase('error');
+    });
+  }
+
   /**
    * Republish `merged` — the one accumulator both the scan's own pages and
    * `appendMatches` add into, so a line number found by both is stored (and
@@ -579,6 +677,7 @@ export class FilterScan {
       this.setTotal(0);
       this.setError(null);
       this.setParseError(null);
+      this.setNotice(null);
       this.setPhase(phase);
     });
   }

@@ -820,6 +820,7 @@ export function App(props: AppProps) {
                                   store={queryStore}
                                   controller={controller}
                                   active={splitView.activePane() === 'main'}
+                                  live={entry().kind === 'live'}
                                   bindLiveFilter={bindLiveFilter}
                                 />
                               )}
@@ -856,6 +857,7 @@ export function App(props: AppProps) {
                             store={queryStore}
                             controller={controller}
                             active={splitView.activePane() === 'secondary'}
+                            live={entry().kind === 'live'}
                             bindLiveFilter={bindLiveFilter}
                           />
                         )}

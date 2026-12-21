@@ -441,14 +441,62 @@ fn parse_adb_devices(output: &str) -> Vec<AdbDevice> {
     found
 }
 
+/// Prefix of a capture's source name, followed by the device serial. The
+/// session keeps no separate serial field, so [`capture_serial`] reads it back.
+const DEVICE_LABEL_PREFIX: &str = "ADB: ";
+
+/// The serial of the device `session_id` captures (or captured) from.
+fn capture_serial(ctx: &ServiceCtx, session_id: &str) -> Result<String, ServiceError> {
+    let sessions = lock_svc(&ctx.state().sessions, "sessions")?;
+    let session = sessions
+        .get(session_id)
+        .ok_or_else(|| ServiceError::session_not_found(session_id))?;
+    session
+        .stream_source()
+        .and_then(|s| s.name().strip_prefix(DEVICE_LABEL_PREFIX))
+        .map(str::to_string)
+        .ok_or_else(|| {
+            ServiceError::invalid_arg(
+                "package: only works on a device capture. A saved log does not record \
+                 which app owns a process, so filter by pid: or tag: instead.",
+            )
+        })
+}
+
+/// Resolve a package name to its current PID(s) on the device `session_id`
+/// captures from. See [`package_pids`].
+pub async fn session_package_pids(
+    ctx: &ServiceCtx,
+    session_id: &str,
+    package_name: &str,
+) -> Result<Vec<u32>, ServiceError> {
+    let serial = capture_serial(ctx, session_id)?;
+    package_pids(ctx, &serial, package_name).await
+}
+
+/// `adb shell` joins its arguments into one command line for the device's
+/// shell, so a name carrying `;` or `$(…)` would run there. Accept only what an
+/// Android process name can contain.
+fn validate_package_name(name: &str) -> Result<(), ServiceError> {
+    let ok = name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || "._:-".contains(c));
+    if ok {
+        Ok(())
+    } else {
+        Err(ServiceError::invalid_arg(format!("'{name}' is not a valid package name")))
+    }
+}
+
 /// Resolve a package name to its current PID(s) on the device.
 /// Uses `adb shell pidof <package>` which works on Android 4.4+.
-/// Returns an empty vec if the package is not running.
+/// Returns an empty vec if the package is not running, and an error when the
+/// device could not be asked.
 pub async fn package_pids(
     _ctx: &ServiceCtx,
     device_serial: &str,
     package_name: &str,
 ) -> Result<Vec<u32>, ServiceError> {
+    validate_package_name(package_name)?;
     let output = Command::new("adb")
         .arg("-s")
         .arg(device_serial)
@@ -459,8 +507,21 @@ pub async fn package_pids(
         .await
         .map_err(|e| ServiceError::Internal(format!("adb error: {e}")))?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    Ok(parse_pidof_output(&stdout))
+    pidof_result(
+        &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+    )
+}
+
+/// `pidof` finding nothing and `adb` failing to reach the device both exit 1
+/// with no stdout; only the failure says anything on stderr.
+fn pidof_result(stdout: &str, stderr: &str) -> Result<Vec<u32>, ServiceError> {
+    let pids = parse_pidof_output(stdout);
+    let stderr = stderr.trim();
+    if pids.is_empty() && !stderr.is_empty() {
+        return Err(ServiceError::Internal(format!("adb: {stderr}")));
+    }
+    Ok(pids)
 }
 
 /// Parse whitespace-separated PIDs from `adb shell pidof` stdout. Extracted so
@@ -538,7 +599,7 @@ pub async fn start_with_source(
     let start_epoch_ms = crate::workspace::now_ms() as u128;
     let session_id = crate::core::session_identity::derive_adb_session_id(&serial, start_epoch_ms);
     let source_id = format!("adb-{}", serial.replace(':', "-"));
-    let device_label = format!("ADB: {serial}");
+    let device_label = format!("{DEVICE_LABEL_PREFIX}{serial}");
 
     let temp_dir = ctx
         .paths()
@@ -2213,7 +2274,7 @@ schema:
         let mut session = AnalysisSession::new(session_id.to_string());
         session.add_stream_source(
             format!("{session_id}-src"),
-            format!("ADB: {session_id}"),
+            format!("{DEVICE_LABEL_PREFIX}{session_id}"),
             std::env::temp_dir(),
         );
         ctx.state()
@@ -2291,6 +2352,40 @@ schema:
     fn parse_pidof_output_empty_when_not_running() {
         assert_eq!(parse_pidof_output(""), Vec::<u32>::new());
         assert_eq!(parse_pidof_output("\n"), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn pidof_result_tells_not_running_from_an_unreachable_device() {
+        assert_eq!(pidof_result("", "").unwrap(), Vec::<u32>::new());
+        assert_eq!(pidof_result("12 34\n", "").unwrap(), vec![12, 34]);
+        let err = pidof_result("", "adb: device 'X' not found\n").unwrap_err();
+        assert!(err.message().contains("device 'X' not found"));
+    }
+
+    #[test]
+    fn package_names_that_would_reach_the_device_shell_are_refused() {
+        for ok in ["com.example.app", "com.example:remote", "system_server"] {
+            assert!(validate_package_name(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "a;reboot", "$(id)", "a b", "-s", "a|b", "a\nb"] {
+            assert!(validate_package_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn capture_serial_comes_from_the_capture_and_refuses_a_saved_log() {
+        let (ctx, _tmp) = test_ctx().build();
+        seed_stream_session(&ctx, "emulator-5554");
+        assert_eq!(capture_serial(&ctx, "emulator-5554").unwrap(), "emulator-5554");
+
+        ctx.state()
+            .sessions
+            .lock()
+            .unwrap()
+            .insert("file".to_string(), AnalysisSession::new("file".to_string()));
+        let err = capture_serial(&ctx, "file").unwrap_err();
+        assert!(err.message().contains("only works on a device capture"));
+        assert!(matches!(capture_serial(&ctx, "gone"), Err(ServiceError::NotFound(_))));
     }
 
     #[test]

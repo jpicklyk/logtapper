@@ -59,7 +59,6 @@ import type { SessionStore } from '../app/index';
 export type StreamCommands = Pick<
   typeof cmds,
   | 'listAdbDevices'
-  | 'getPackagePids'
   | 'updateStreamProcessors'
   | 'updateStreamTrackers'
   | 'updateStreamTransformers'
@@ -142,7 +141,6 @@ export interface LiveStreamStore {
   updateProcessors(sessionId: string, processorIds: string[]): Promise<void>;
   updateTrackers(sessionId: string, trackerIds: string[]): Promise<void>;
   updateTransformers(sessionId: string, transformerIds: string[]): Promise<void>;
-  resolvePackagePids(deviceSerial: string, packageName: string): Promise<number[]>;
   /** Write the session's retained raw lines to `outputPath`. Returns the line count. */
   saveCapture(sessionId: string, outputPath: string): Promise<number>;
 
@@ -288,7 +286,6 @@ export function createLiveStreamStore(deps: LiveStreamStoreDeps): LiveStreamStor
       updateProcessors: (sessionId, processorIds) => c.updateStreamProcessors(sessionId, processorIds),
       updateTrackers: (sessionId, trackerIds) => c.updateStreamTrackers(sessionId, trackerIds),
       updateTransformers: (sessionId, transformerIds) => c.updateStreamTransformers(sessionId, transformerIds),
-      resolvePackagePids: (deviceSerial, packageName) => c.getPackagePids(deviceSerial, packageName),
       saveCapture: (sessionId, outputPath) => c.saveLiveCapture(sessionId, outputPath),
 
       dispose,

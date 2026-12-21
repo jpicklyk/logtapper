@@ -488,11 +488,12 @@ describe('FilterScan', () => {
     expect(fake.lineCalls.length).toBeLessThanOrEqual(1);
   });
 
-  it('resolves package names through the injected resolver, once per name', async () => {
+  it('resolves package names again for every expression, keeping the pids already seen', async () => {
     const all = [viewLine(0, { pid: 42 }), viewLine(1, { pid: 43 })];
     const fake = createFakeCommands({ allLines: all });
     const listener = createFakeListen();
-    const resolve = vi.fn(async (names: string[]) => new Map(names.map((n) => [n, [42]])));
+    let running = [42];
+    const resolve = vi.fn(async (names: string[]) => new Map(names.map((n) => [n, running])));
     const scan = make({ commands: fake.commands, listen: listener.listen, resolvePackagePids: resolve });
 
     await scan.setExpression('s1', 'package:com.example');
@@ -500,9 +501,87 @@ describe('FilterScan', () => {
     expect(resolve).toHaveBeenCalledWith(['com.example']);
     expect([...scan.lines()!]).toEqual([0]);
 
-    // Cached — a second scan for the same package does not re-resolve.
+    // The app restarted: the new pid counts, and so do the old run's lines.
+    running = [43];
     await scan.setExpression('s1', 'package:com.example');
-    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect([...scan.lines()!]).toEqual([0, 1]);
+  });
+
+  describe('package: pids', () => {
+    const setup = (resolve: (names: string[]) => Promise<Map<string, number[]>>, known?: Map<string, number[]>) => {
+      const fake = createFakeCommands({ allLines: [viewLine(0, { pid: 42 }), viewLine(1, { pid: 43 })] });
+      const scan = make({
+        commands: fake.commands, listen: createFakeListen().listen,
+        resolvePackagePids: resolve, packagePids: known,
+      });
+      return { fake, scan };
+    };
+
+    it('a refused lookup is an error, not zero matches', async () => {
+      const { scan, fake } = setup(() => Promise.reject(new Error('device captures only')));
+      await scan.setExpression('s1', 'package:com.example');
+      expect(scan.phase()).toBe('error');
+      expect(scan.error()).toBe('device captures only');
+      expect(scan.lines()).toBeNull();
+      expect(scan.currentFilter().ast).toBeNull();
+      expect(fake.lineCalls).toHaveLength(0);
+    });
+
+    it('a refused lookup still filters by pids the session already learned, and says so', async () => {
+      const { scan } = setup(
+        () => Promise.reject(new Error('device offline')),
+        new Map([['com.example', [42]]]),
+      );
+      await scan.setExpression('s1', 'package:com.example');
+      expect(scan.phase()).toBe('done');
+      expect([...scan.lines()!]).toEqual([0]);
+      expect(scan.notice()).toContain('device offline');
+    });
+
+    it('refreshPackagePids rescans when the app gets a new pid, and clears the not-running notice', async () => {
+      let running: number[] = [];
+      const { scan, fake } = setup(async (names) => new Map(names.map((n) => [n, running])));
+      await scan.setExpression('s1', 'package:com.example');
+      expect(scan.notice()).toContain('No process found for com.example');
+      expect(scan.lines()!.size).toBe(0);
+
+      const scans = fake.lineCalls.length;
+      await scan.refreshPackagePids();
+      expect(fake.lineCalls).toHaveLength(scans); // same pids, no rescan
+
+      running = [43];
+      await scan.refreshPackagePids();
+      expect([...scan.lines()!]).toEqual([1]);
+      expect(scan.notice()).toBeNull();
+      expect(scan.phase()).toBe('done');
+    });
+
+    it('a refresh that resolves after the expression changed is dropped', async () => {
+      let release: (m: Map<string, number[]>) => void = () => {};
+      let calls = 0;
+      const { scan } = setup((names) => {
+        calls++;
+        return calls === 1
+          ? Promise.resolve(new Map(names.map((n) => [n, [42]])))
+          : new Promise((r) => { release = r; });
+      });
+      await scan.setExpression('s1', 'package:com.example');
+      const refresh = scan.refreshPackagePids();
+      await scan.setExpression('s1', '');
+      release(new Map([['com.example', [43]]]));
+      await refresh;
+      expect(scan.phase()).toBe('idle');
+      expect(scan.lines()).toBeNull();
+    });
+
+    it('refreshPackagePids asks nothing for an expression without package:', async () => {
+      const resolve = vi.fn(async () => new Map<string, number[]>());
+      const { scan } = setup(resolve);
+      await scan.setExpression('s1', 'tid:7');
+      await scan.refreshPackagePids();
+      expect(resolve).not.toHaveBeenCalled();
+    });
   });
 
   // ── Live incremental matching (L4) ────────────────────────────────────────

@@ -118,6 +118,9 @@ export interface QueryStore {
   state(sessionId: string): QueryState;
   update(sessionId: string, patch: Partial<QueryState>): void;
   clear(sessionId: string): void;
+  /** Every pid each `package:` name has had in this session. One mutable map per
+   *  session, kept here so an app's earlier pids survive the bar remounting. */
+  packagePids(sessionId: string): Map<string, number[]>;
   /** The `SearchQuery` this session's `get_lines` calls should carry, or `null`
    *  outside search mode / with empty text. Wired into `sessions.setSearchQueryProvider`. */
   searchQueryProvider: SearchQueryProvider;
@@ -141,6 +144,13 @@ export function createQueryStore(deps: QueryStoreDeps): QueryStore {
         signals.set(sessionId, entry);
       }
       return entry;
+    };
+
+    const pidMaps = new Map<string, Map<string, number[]>>();
+    const packagePids = (sessionId: string): Map<string, number[]> => {
+      let map = pidMaps.get(sessionId);
+      if (!map) pidMaps.set(sessionId, (map = new Map()));
+      return map;
     };
 
     const state = (sessionId: string): QueryState => entryFor(sessionId)[0]();
@@ -196,9 +206,11 @@ export function createQueryStore(deps: QueryStoreDeps): QueryStore {
       state,
       update,
       clear,
+      packagePids,
       searchQueryProvider,
       dispose: () => {
         signals.clear();
+        pidMaps.clear();
         disposeRoot();
       },
     };
