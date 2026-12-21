@@ -56,6 +56,7 @@ import type {
   LtwEditorTab,
   AppStateFile,
   RestoreSessionOptions,
+  UnopenedSession,
   ActivityEntry,
   FocusContext,
   FocusContextInput,
@@ -745,6 +746,12 @@ export function loadWorkspaceV4(path: string): Promise<LoadWorkspaceV4Result> {
 
 export function restoreWorkspaceSession(options: RestoreSessionOptions): Promise<void> {
   return invoke('restore_workspace_session', { options });
+}
+
+/** Tell the backend which of the workspace's logs could not be opened, so that
+ *  saves keep them. An empty list drops them from the workspace. */
+export function setUnopenedWorkspaceSessions(sessions: UnopenedSession[]): Promise<void> {
+  return invoke('set_unopened_workspace_sessions', { sessions });
 }
 
 export function getAppState(): Promise<AppStateFile> {

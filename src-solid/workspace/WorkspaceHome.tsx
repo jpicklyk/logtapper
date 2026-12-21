@@ -212,6 +212,22 @@ export function WorkspaceHome(props: WorkspaceHomeProps): JSX.Element {
           <ul class={styles.warningList}>
             <For each={props.store.warnings()}>{(warning) => <li>{warning}</li>}</For>
           </ul>
+          <Show when={props.store.missingLogs().length > 0}>
+            <div class={styles.warningActions}>
+              <span class={styles.warningHint}>
+                Logs that did not open stay in the workspace, with their bookmarks.
+              </span>
+              <button
+                type="button"
+                class={styles.actionButton}
+                title={props.store.missingLogs().join('\n')}
+                onClick={() => void props.store.dropMissingLogs()
+                  .catch((e: unknown) => setActionError(String(e)))}
+              >
+                Remove them from the workspace
+              </button>
+            </div>
+          </Show>
         </div>
       </Show>
 

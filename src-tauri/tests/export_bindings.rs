@@ -199,6 +199,7 @@ macro_rules! ROOT_TYPES {
             app_lib::services::workspace::SyncWorkspaceEnvelopeOptions,
             app_lib::services::workspace::LoadWorkspaceResult,
             app_lib::services::workspace::RestoreSessionOptions,
+            app_lib::services::workspace::UnopenedSession,
             // WP-8: the agent-facing result/summary shapes and the two
             // workspace event payloads, which used to be ad hoc `json!{}`.
             app_lib::services::workspace::RestoreSessionResult,

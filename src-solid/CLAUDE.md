@@ -87,6 +87,12 @@ build). Build and test with the root scripts: `npm run dev`, `npm run build`, `n
    overwritten. A switch or open reads the target before it tears anything down; a startup
    read that fails moves the open logs into a fresh workspace; an agent's load, bracketed by
    `workspace-agent-load`, suspends saving until the loaded workspace is adopted.
+   A log that fails to reopen is handed to the backend (`setUnopenedWorkspaceSessions`)
+   before the envelope is pushed, because a save writes only what is open plus that list.
+13. **A file from the OS goes through `workspaceStore.openFile`** (`open-file` event) or
+   `startupRestore` (launch argument): a `.ltw` is a workspace, anything else a log.
+   The backend holds a file until the frontend has asked for the launch one
+   (`StartupFile`), so register the listener before asking.
 
 ## Module map
 

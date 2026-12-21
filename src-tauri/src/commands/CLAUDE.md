@@ -32,7 +32,8 @@ pub async fn some_command(app: AppHandle, arg: Foo) -> Result<Bar, String> {
 
 - **Autosave flushing** (`workspace/autosave.rs`) — the debounce timer/flush machinery;
   `schedule_autosave(&AppState)` itself is handle-free.
-- **Window, dialog, decorations, single-instance, file associations, `open-file`** — in
+- **Window, dialog, decorations, single-instance, file associations, `open-file`**
+  (sent only through `files::deliver_open_file`) — in
   `lib.rs`'s `setup()`.
 - **MCP bridge start/stop** (`commands/mcp.rs::start_mcp_bridge`) — the one caller of
   `BridgeCtx::new(app)`.

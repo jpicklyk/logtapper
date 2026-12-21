@@ -29,6 +29,8 @@ function fakeWorkspaceStore(opts: {
   remove?: ReturnType<typeof vi.fn>;
   warnings?: () => readonly string[];
   clearWarnings?: ReturnType<typeof vi.fn>;
+  missingLogs?: () => readonly string[];
+  dropMissingLogs?: ReturnType<typeof vi.fn>;
 } = {}): WorkspaceStore {
   const list = opts.list ?? [];
   const activeId = opts.activeId ?? null;
@@ -39,6 +41,8 @@ function fakeWorkspaceStore(opts: {
     dirty: () => opts.dirty ?? false,
     warnings: opts.warnings ?? (() => []),
     clearWarnings: opts.clearWarnings ?? vi.fn(),
+    missingLogs: opts.missingLogs ?? (() => []),
+    dropMissingLogs: opts.dropMissingLogs ?? vi.fn(() => Promise.resolve()),
     pendingEditorTabs: () => [],
     takePendingEditorTabs: vi.fn(() => []),
     markMutated: vi.fn(),
@@ -155,6 +159,21 @@ describe('WorkspaceHome', () => {
     expect(notice.textContent).toMatch(/links to its log files/);
     fireEvent.click(screen.getByLabelText('Dismiss restore warnings'));
     expect(clearWarnings).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers to remove missing logs, and shows a failure to do so', async () => {
+    const dropMissingLogs = vi.fn(() => Promise.reject(new Error('ipc down')));
+    const store = fakeWorkspaceStore({
+      list: [ws('w1')],
+      activeId: 'w1',
+      warnings: () => ['Failed to reopen "E:/usb/gone.log": Error: os error 3'],
+      missingLogs: () => ['E:/usb/gone.log'],
+      dropMissingLogs,
+    });
+    render(() => <WorkspaceHome store={store} sessions={fakeSessions()} actions={fakeActions()} liveStream={fakeLiveStreamStore()} />);
+    fireEvent.click(screen.getByText('Remove them from the workspace'));
+    expect(dropMissingLogs).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/ipc down/)).toBeTruthy();
   });
 
   it('renders no warning block when the last restore was clean', () => {

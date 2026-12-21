@@ -35,6 +35,7 @@ import {
   renameWorkspace,
   saveAppState,
   saveWorkspaceV4,
+  setUnopenedWorkspaceSessions,
   setWorkspaceAnalyses,
   syncWorkspaceEnvelope,
 } from '@bridge/commands';
@@ -44,12 +45,19 @@ import {
   onWorkspaceListChanged,
   onWorkspaceRestored,
 } from '@bridge/events';
-import type { AnalysisArtifact, LoadWorkspaceV4Result, LtwEditorTab } from '@bridge/types';
+import type {
+  AnalysisArtifact,
+  LoadWorkspaceV4Result,
+  LtwEditorTab,
+  LtwManifestSession,
+  SourceType,
+} from '@bridge/types';
 import type { WorkspaceIdentity } from '@bridge/workspaceTypes';
 import { createEmptyWorkspace } from '@bridge/workspaceTypes';
 import {
   buildAppStatePayload,
   consumeStartupFile,
+  isLtw,
   normalizePath,
   planExplicitOpen,
   planStartupRestore,
@@ -107,7 +115,7 @@ export interface WorkspaceSessions {
 
 /** The slice of W0b's action surface this store drives. */
 export interface WorkspaceSessionActions {
-  openPath(path: string): Promise<string>;
+  openPath(path: string, options?: { sourceType?: SourceType }): Promise<string>;
   close(sessionId: string): Promise<void>;
 }
 
@@ -144,6 +152,11 @@ export interface WorkspaceStore {
   warnings: Accessor<readonly string[]>;
   /** Dismiss the restore warnings. */
   clearWarnings(): void;
+  /** Logs this workspace names that did not open in the last restore. Saves
+   *  keep them until they open again or {@link dropMissingLogs} is called. */
+  missingLogs: Accessor<readonly string[]>;
+  /** Remove the missing logs, and their bookmarks, from the workspace. */
+  dropMissingLogs(): Promise<void>;
   /** Editor tabs a restore produced, waiting for W9 to adopt them. */
   pendingEditorTabs: Accessor<readonly LtwEditorTab[]>;
   /** Take the pending tabs, clearing them — W9 calls this once. */
@@ -158,6 +171,9 @@ export interface WorkspaceStore {
   startupRestore(): Promise<void>;
   /** Explicit open — the `.ltw` is authoritative. */
   openWorkspace(path: string): Promise<void>;
+  /** Open a file the OS handed over (a double-click, a command-line argument):
+   *  a `.ltw` as a workspace, anything else as a log in the current one. */
+  openFile(path: string): Promise<void>;
   /** Save to `path` (or the active workspace's own path, else auto-save). */
   saveWorkspace(path?: string): Promise<void>;
   /** Run a save now if the workspace is dirty and has an active id. */
@@ -233,6 +249,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
     const [list, setList] = createSignal<readonly WorkspaceIdentity[]>([]);
     const [activeId, setActiveId] = createSignal<string | null>(null);
     const [warnings, setWarnings] = createSignal<readonly string[]>([]);
+    const [missingLogs, setMissingLogs] = createSignal<readonly string[]>([]);
     const [pendingEditorTabs, setPendingEditorTabs] = createSignal<readonly LtwEditorTab[]>([]);
 
     let disposed = false;
@@ -429,9 +446,10 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
 
     // ── restore ─────────────────────────────────────────────────────────────
 
-    const openPathIds = async (path: string): Promise<string[]> => {
+    const openPathIds = async (path: string, sourceType?: string): Promise<string[]> => {
       const before = new Set(deps.sessions.order());
-      await deps.actions.openPath(path);
+      if (sourceType) await deps.actions.openPath(path, { sourceType: sourceType as SourceType });
+      else await deps.actions.openPath(path);
       return deps.sessions.order().filter((id) => !before.has(id));
     };
 
@@ -482,13 +500,41 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
      *  workspace-owned analyses store. Callers arm `beginWorkspaceSwitch()`
      *  first so no backend flush can observe the half-cleared state. */
     const teardownWorkspace = async (): Promise<void> => {
+      // The backend forgot its own list when the switch began.
+      setMissingLogs([]);
       await closeAllSessions();
       const warning = await replaceWorkspaceAnalyses([]);
       if (warning) console.warn(`[workspaceStore] ${warning}`);
     };
 
+    /** Hand the manifest entries that did not open to the backend, which writes
+     *  every save. Without them the next save would drop those logs for good. */
+    const keepUnopened = async (
+      failedPaths: readonly string[],
+      sessions: readonly LtwManifestSession[],
+      sessionData: readonly LoadWorkspaceSessionData[],
+    ): Promise<void> => {
+      const failed = new Set(failedPaths.map(normalizePath));
+      const unopened = sessions.flatMap((session, i) =>
+        failed.has(normalizePath(session.filePath)) ? [{ session, data: sessionData[i] }] : []);
+      if (unopened.length === 0) return;
+      await setUnopenedWorkspaceSessions(unopened);
+      setMissingLogs([...new Set(unopened.map((u) => u.session.filePath))]);
+    };
+
+    const openPaths = (): Set<string> => new Set(
+      deps.sessions.order().map((id) => normalizePath(deps.sessions.byId(id)?.load.filePath ?? '')));
+
+    const dropMissingLogs = async (): Promise<void> => {
+      await setUnopenedWorkspaceSessions([]);
+      setMissingLogs([]);
+      setWarnings([]);
+      markMutated();
+    };
+
     const applyRestore = async (
       plan: RestorePlan,
+      sessions: readonly LtwManifestSession[],
       sessionData: readonly LoadWorkspaceSessionData[],
       layout: unknown,
       editorTabs: readonly LtwEditorTab[],
@@ -509,6 +555,8 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
           if (warning) warnings.push(warning);
         }
         const outcome = await runRestorePlan(plan, sessionData, { openPath: openPathIds });
+        await keepUnopened(outcome.failedPaths, sessions, sessionData).catch((e: unknown) =>
+          warnings.push(`Logs that did not open may be missing from the next save: ${String(e)}`));
         setWarnings([...warnings, ...outcome.warnings]);
         // Remember the loaded blob on EVERY restore, not only when its view
         // state is applied: a startup restore that trusts the local mirror
@@ -569,6 +617,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
       adoptWorkspace(result.workspaceId, result.workspaceName, path);
       await applyRestore(
         planExplicitOpen(result.sessions),
+        result.sessions,
         result.sessionData,
         result.layout,
         result.editorTabs,
@@ -585,6 +634,16 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
       // so this is the only chance to act on a double-clicked file.
       const startupPath = await consumeStartupFile();
       if (disposed) return;
+      let startupFailure: string | null = null;
+      if (startupPath && isLtw(startupPath)) {
+        try {
+          await openWorkspace(startupPath);
+          return;
+        } catch (e) {
+          // Fall back to what a plain launch restores.
+          startupFailure = `Could not open workspace "${startupPath}": ${String(e)}`;
+        }
+      }
       const mirror = readMirror(storage);
       const { storedTabs, tabPaths } = mirrorToStoredTabs(mirror);
       const candidate = ws.filePath ?? ws.autoSavePath ?? null;
@@ -616,20 +675,27 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
       // the whole workspace is restored with it: anything left out here would
       // be missing from the next save. The file leads the strip, reusing its
       // own planned load (and bookmarks) when the workspace already has it.
-      if (startupPath) {
+      if (startupPath && !isLtw(startupPath)) {
         const isStartup = (path: string): boolean => normalizePath(path) === normalizePath(startupPath);
         const own = plan.loads.find((l) => isStartup(l.path)) ?? { path: startupPath, dataIndex: null };
         plan.loads = [own, ...plan.loads.filter((l) => l !== own)];
       }
       await applyRestore(
         plan,
+        result?.sessions ?? [],
         result?.sessionData ?? [],
         result?.layout ?? null,
         result?.editorTabs ?? [],
         result?.analyses ?? null,
       );
-      if (failure !== null) setWarnings((prev) => [failure, ...prev]);
+      const failures = [startupFailure, failure].filter((f) => f !== null);
+      if (failures.length > 0) setWarnings((prev) => [...failures, ...prev]);
       pushEnvelope();
+    };
+
+    const openFile = async (path: string): Promise<void> => {
+      if (isLtw(path)) await openWorkspace(path);
+      else await deps.actions.openPath(path);
     };
 
     // ── switch / rename / delete ────────────────────────────────────────────
@@ -668,6 +734,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
       }
       await applyRestore(
         planExplicitOpen(result.sessions),
+        result.sessions,
         result.sessionData,
         result.layout,
         result.editorTabs,
@@ -813,6 +880,8 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
           if (activeId() === null && restoreDepth === 0 && deps.sessions.order().length > 0) {
             adoptOrphanSessions();
           }
+          // The backend gave a missing log its saved entry back when it opened.
+          setMissingLogs((prev) => prev.filter((path) => !openPaths().has(normalizePath(path))));
           markMutated();
         },
         { defer: true },
@@ -880,6 +949,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
           setPendingEditorTabs([...payload.editorTabs]);
         }
         setWarnings(payload.warnings);
+        setMissingLogs([]);
         restoreDepth -= 1;
         if (workspaceId === null) {
           // Cut short: what is open now matches no saved workspace.
@@ -906,6 +976,9 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
       dirty,
       warnings,
       clearWarnings: () => setWarnings([]),
+      missingLogs,
+      dropMissingLogs,
+      openFile,
       pendingEditorTabs,
       takePendingEditorTabs: () => {
         const tabs = [...pendingEditorTabs()];

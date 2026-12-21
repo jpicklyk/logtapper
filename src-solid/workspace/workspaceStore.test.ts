@@ -36,6 +36,7 @@ const syncWorkspaceEnvelopeMock = vi.fn<(o: Record<string, unknown>) => Promise<
 const renameMock = vi.fn<(r: unknown) => Promise<WorkspaceEntry>>();
 const deleteMock = vi.fn<(r: unknown) => Promise<void>>();
 const restoreSessionMock = vi.fn<(o: unknown) => Promise<void>>();
+const setUnopenedMock = vi.fn<(s: unknown[]) => Promise<void>>();
 const setWorkspaceAnalysesMock = vi.fn<(a: AnalysisArtifact[]) => Promise<void>>();
 const startupFileMock = vi.fn<() => Promise<string | null>>();
 
@@ -50,6 +51,7 @@ vi.mock('@bridge/commands', () => ({
   renameWorkspace: (r: unknown) => renameMock(r),
   deleteWorkspace: (r: unknown) => deleteMock(r),
   restoreWorkspaceSession: (o: unknown) => restoreSessionMock(o),
+  setUnopenedWorkspaceSessions: (s: unknown[]) => setUnopenedMock(s),
   setWorkspaceAnalyses: (a: AnalysisArtifact[]) => setWorkspaceAnalysesMock(a),
   getStartupFile: () => startupFileMock(),
 }));
@@ -132,8 +134,8 @@ function makeFakes(): Fakes {
       openPath: (path) => {
         opened.push(path);
         const id = `sess-${opened.length}`;
+        paths.set(id, path); // before the order, as the real store batches both
         setOrder((prev) => [...prev, id]);
-        paths.set(id, path);
         return Promise.resolve(id);
       },
       close: (id) => {
@@ -205,6 +207,7 @@ beforeEach(() => {
   restoreSessionMock.mockResolvedValue();
   setWorkspaceAnalysesMock.mockResolvedValue();
   startupFileMock.mockResolvedValue(null);
+  setUnopenedMock.mockResolvedValue();
   loadWorkspaceV4Mock.mockResolvedValue(ltw());
 });
 
@@ -1220,6 +1223,136 @@ describe('session-owned bookmarks cross the restore', () => {
 
     expect(restoreSessionMock).toHaveBeenCalledTimes(1);
     expect(restoreSessionMock).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-1', bookmarks: [] }));
+  });
+});
+
+// ── logs that did not reopen ─────────────────────────────────────────────────
+
+describe('logs that did not reopen stay in the workspace', () => {
+  const GONE = 'E:/usb/gone.log';
+  const goneData = { ...emptySessionData(), activeProcessorIds: ['proc-a'] };
+
+  /** Workspace of `gone.log` and `c.log`, opened while `gone.log` is missing. */
+  async function openWithoutUsb() {
+    const fakes = makeFakes();
+    const realOpen = fakes.actions.openPath;
+    const drive = { mounted: false };
+    fakes.actions.openPath = (path) =>
+      path === GONE && !drive.mounted ? Promise.reject(new Error('os error 3')) : realOpen(path);
+    loadWorkspaceV4Mock.mockResolvedValue(ltw({
+      sessions: [manifestSession(GONE), manifestSession('c.log')],
+      sessionData: [goneData, emptySessionData()],
+    }));
+    const store = build(fakes);
+    await store.hydrate();
+    await store.openWorkspace('C:/ws/x.ltw');
+    return { fakes, store, drive };
+  }
+
+  it('hands the missing entry to the backend before anything can be saved', async () => {
+    const { store } = await openWithoutUsb();
+    expect(setUnopenedMock.mock.calls).toEqual([[[{ session: manifestSession(GONE), data: goneData }]]]);
+    expect(setUnopenedMock.mock.invocationCallOrder[0]!)
+      .toBeLessThan(syncWorkspaceEnvelopeMock.mock.invocationCallOrder.at(-1)!);
+    expect(store.missingLogs()).toEqual([GONE]);
+  });
+
+  it('is told to the user when the backend could not take the entry', async () => {
+    setUnopenedMock.mockRejectedValue(new Error('ipc down'));
+    const { store } = await openWithoutUsb();
+    expect(store.warnings().join('\n')).toMatch(/may be missing from the next save.*ipc down/);
+  });
+
+  it('is no longer listed as missing once the user opens it', async () => {
+    const { fakes, store, drive } = await openWithoutUsb();
+    drive.mounted = true;
+    await fakes.actions.openPath(GONE);
+    expect(store.missingLogs()).toEqual([]);
+  });
+
+  it('can be removed from the workspace, which then needs saving', async () => {
+    const { store } = await openWithoutUsb();
+    expect(store.dirty()).toBe(false);
+    await store.dropMissingLogs();
+    expect(setUnopenedMock).toHaveBeenLastCalledWith([]);
+    expect(store.missingLogs()).toEqual([]);
+    expect(store.dirty()).toBe(true);
+  });
+
+  it('sends nothing when every log reopened', async () => {
+    loadWorkspaceV4Mock.mockResolvedValue(ltw({
+      sessions: [manifestSession('c.log')], sessionData: [emptySessionData()],
+    }));
+    const store = build(makeFakes());
+    await store.hydrate();
+    await store.openWorkspace('C:/ws/x.ltw');
+    expect(setUnopenedMock).not.toHaveBeenCalled();
+    expect(store.missingLogs()).toEqual([]);
+  });
+});
+
+it('a restore reopens a log as the source type the user had chosen for it', async () => {
+  loadWorkspaceV4Mock.mockResolvedValue(ltw({
+    sessions: [{ ...manifestSession('odd.txt'), sourceTypeOverride: 'Kernel' }],
+    sessionData: [emptySessionData()],
+  }));
+  const fakes = makeFakes();
+  const openPath = vi.fn(fakes.actions.openPath);
+  fakes.actions.openPath = openPath;
+  const store = build(fakes);
+  await store.hydrate();
+  await store.openWorkspace('C:/ws/x.ltw');
+  expect(openPath).toHaveBeenCalledWith('odd.txt', { sourceType: 'Kernel' });
+});
+
+// ── files the OS hands over ──────────────────────────────────────────────────
+
+describe('double-clicked files', () => {
+  const opens = (): string[] => loadWorkspaceV4Mock.mock.calls.map(([p]) => p);
+
+  it('a .ltw the app was launched with opens as a workspace, not as a log', async () => {
+    getAppStateMock.mockResolvedValue(appState([entry('last', { ltwPath: 'C:/last.ltw' })], 'last'));
+    startupFileMock.mockResolvedValue('C:/ws/Clicked.LTW');
+    loadWorkspaceV4Mock.mockResolvedValue(ltw({
+      workspaceId: 'clicked', sessions: [manifestSession('c.log')], sessionData: [emptySessionData()],
+    }));
+    const fakes = makeFakes();
+    const store = build(fakes);
+    await store.hydrate();
+    await store.startupRestore();
+    expect(opens()).toEqual(['C:/ws/Clicked.LTW']);
+    expect(fakes.opened).toEqual(['c.log']);
+    expect(store.active()!.filePath).toBe('C:/ws/Clicked.LTW');
+  });
+
+  it('an unreadable .ltw falls back to the last workspace and says so', async () => {
+    getAppStateMock.mockResolvedValue(appState([entry('last', { ltwPath: 'C:/last.ltw' })], 'last'));
+    startupFileMock.mockResolvedValue('C:/broken.ltw');
+    loadWorkspaceV4Mock.mockImplementation((p) => (p === 'C:/broken.ltw'
+      ? Promise.reject(new Error('not a zip'))
+      : Promise.resolve(ltw({ sessions: [manifestSession('c.log')], sessionData: [emptySessionData()] }))));
+    const fakes = makeFakes();
+    const store = build(fakes);
+    await store.hydrate();
+    await store.startupRestore();
+    expect(fakes.opened).toEqual(['c.log']);
+    expect(store.activeId()).toBe('last');
+    expect(store.warnings()[0]).toMatch(/C:\/broken\.ltw.*not a zip/);
+  });
+
+  it('while the app runs, a .ltw replaces the workspace and anything else joins it', async () => {
+    loadWorkspaceV4Mock.mockResolvedValue(ltw());
+    const fakes = makeFakes();
+    const store = build(fakes);
+    await store.hydrate();
+    await store.openFile('D:/a.log');
+    await store.openFile('D:/b.lts');
+    expect(fakes.opened).toEqual(['D:/a.log', 'D:/b.lts']);
+    expect(fakes.closed).toEqual([]);
+    await store.openFile('C:/ws/x.ltw');
+    expect(opens()).toEqual(['C:/ws/x.ltw']);
+    expect(fakes.closed).toHaveLength(2);
+    expect(fakes.opened).toHaveLength(2);
   });
 });
 

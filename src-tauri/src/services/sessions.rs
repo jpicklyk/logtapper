@@ -113,11 +113,12 @@ pub async fn open(
 
     let canonical_str = canonical.to_string_lossy().to_string();
     let ctx_for_task = ctx.clone();
+    let path_for_task = canonical_str.clone();
     let results = tokio::task::spawn_blocking(move || {
         if is_lts {
-            open_lts_file(&ctx_for_task, &canonical_str)
+            open_lts_file(&ctx_for_task, &path_for_task)
         } else {
-            open_file(&ctx_for_task, &canonical_str, source_type_override)
+            open_file(&ctx_for_task, &path_for_task, source_type_override)
         }
     })
     .await
@@ -131,6 +132,9 @@ pub async fn open(
             );
         }
     }
+
+    let session_ids: Vec<&str> = results.iter().map(|r| r.session_id.as_str()).collect();
+    super::workspace::reclaim_unopened(&ctx, &canonical_str, &session_ids)?;
 
     for result in &results {
         ctx.journal(

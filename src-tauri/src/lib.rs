@@ -13,7 +13,7 @@ pub mod workspace;
 use commands::AppState;
 use processors::marketplace::SourceType;
 use processors::AnyProcessor;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 /// Returns true if the official source needs correction to point to `correct_path`.
 /// In dev builds, the official source must always be `Local` with the right path.
@@ -177,7 +177,7 @@ pub fn run() {
 
             // Extract file path from args (skip binary name, skip flags).
             if let Some(path) = args.iter().skip(1).find(|a| !a.starts_with('-')) {
-                let _ = app.emit("open-file", path.clone());
+                commands::files::deliver_open_file(app, path.clone());
             }
         }))
         .plugin(tauri_plugin_window_state::Builder::new().build())
@@ -393,9 +393,7 @@ pub fn run() {
                 .skip(1)
                 .find(|a| !a.starts_with('-'));
             if let Some(path) = startup_path {
-                if let Ok(mut sp) = state.startup_file_path.lock() {
-                    *sp = Some(path);
-                }
+                commands::files::deliver_open_file(app.handle(), path);
             }
 
             // Q4 — spawn the background auto-save scheduler and store its sender
@@ -522,6 +520,7 @@ pub fn run() {
             commands::workspace_cmd::begin_workspace_switch,
             commands::workspace_cmd::load_workspace_v4,
             commands::workspace_cmd::restore_workspace_session,
+            commands::workspace_cmd::set_unopened_workspace_sessions,
             commands::workspace_cmd::get_app_state,
             commands::workspace_cmd::save_app_state_cmd,
             // MCP bridge control
@@ -564,7 +563,7 @@ pub fn run() {
                     for url in urls {
                         if let Ok(path) = url.to_file_path() {
                             if let Some(path_str) = path.to_str() {
-                                let _ = app_handle.emit("open-file", path_str.to_string());
+                                commands::files::deliver_open_file(app_handle, path_str.to_string());
                             }
                         }
                     }
