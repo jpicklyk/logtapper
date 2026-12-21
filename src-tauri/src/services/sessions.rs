@@ -767,7 +767,7 @@ async fn run_background_indexer(
                     encoding == Encoding::Utf16Be,
                 ).unwrap_or_default()
             } else {
-                std::str::from_utf8(&data[..end]).unwrap_or("").to_string()
+                String::from_utf8_lossy(&data[..end]).into_owned()
             }
         };
         for line in initial_text.lines() {
@@ -1158,6 +1158,51 @@ mod tests {
         let mut session = AnalysisSession::new(id.to_string());
         session.file_path = file_path.map(str::to_string);
         ctx.state().sessions.lock().unwrap().insert(id.to_string(), session);
+    }
+
+    /// The rest of a large dumpstate is indexed with the year from its header.
+    /// One bad byte before it used to lose the year, putting every later line
+    /// decades away from the first ones.
+    #[tokio::test]
+    async fn a_bad_byte_near_the_top_does_not_cost_the_rest_its_year() {
+        let (ctx, tmp) = test_ctx().build();
+        let path = tmp.path().join("dumpstate.txt");
+        let mut data = b"== dumpstate: 2026-02-16 17:27:35\nvendor \xff blob\n".to_vec();
+        while data.len() < 2_500_000 {
+            data.extend_from_slice(b"02-16 17:27:30.123  1000  1234  1234 I Tag: some ordinary message\n");
+        }
+        std::fs::write(&path, &data).unwrap();
+
+        let opened = open(ctx.clone(), path.to_str().unwrap(), None).await.unwrap().remove(0);
+        assert!(opened.is_indexing, "fixture must be larger than the initial load");
+        // The test spawner drops the indexer, so run it here.
+        let (mmap, start, generation) = {
+            let sessions = ctx.state().sessions.lock().unwrap();
+            let session = &sessions[&opened.session_id];
+            let file = session.primary_source().unwrap().as_any().downcast_ref::<crate::core::log_source::FileLogSource>().unwrap();
+            (Arc::downgrade(&file.mmap), *file.line_index.last().unwrap() as usize, session.generation())
+        };
+        let (_cancel, cancel_rx) = tokio::sync::oneshot::channel();
+        run_background_indexer(
+            ctx.clone(),
+            opened.session_id.clone(),
+            mmap,
+            SourceType::Dumpstate,
+            Encoding::Utf8,
+            start,
+            data.len(),
+            opened.total_lines,
+            generation,
+            cancel_rx,
+        )
+        .await;
+
+        let sessions = ctx.state().sessions.lock().unwrap();
+        let source = sessions[&opened.session_id].primary_source().unwrap();
+        assert!(source.total_lines() > opened.total_lines);
+        let early = source.meta_at(2).unwrap().timestamp;
+        let late = source.meta_at(source.total_lines() - 1).unwrap().timestamp;
+        assert_eq!(early, late, "same clock time, so the same timestamp");
     }
 
     // ── indexer_cancelled ────────────────────────────────────────────────────

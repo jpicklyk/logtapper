@@ -91,7 +91,12 @@ pub fn is_utf16_cr(a: u8, b: u8, big_endian: bool) -> bool {
 }
 
 /// Decode a line's byte range from raw data, handling encoding.
-/// For UTF-8 this borrows from the data; for UTF-16 it allocates.
+/// For valid UTF-8 this borrows from the data; for UTF-16 it allocates.
+///
+/// Lossy on purpose: bytes that are not valid text become U+FFFD. `None` means
+/// only "there is no such line", never "this line has a bad byte": callers skip
+/// `None`, so a bad byte would hide the whole line from viewing, search,
+/// analysis and export.
 pub fn decode_line_bytes<'a>(data: &'a [u8], start: usize, end: usize, encoding: Encoding) -> Option<Cow<'a, str>> {
     if start >= end || end > data.len() {
         return None;
@@ -105,7 +110,7 @@ pub fn decode_line_bytes<'a>(data: &'a [u8], start: usize, end: usize, encoding:
             if slice_end > start && data[slice_end - 1] == b'\r' {
                 slice_end -= 1;
             }
-            std::str::from_utf8(&data[start..slice_end]).ok().map(Cow::Borrowed)
+            Some(String::from_utf8_lossy(&data[start..slice_end]))
         }
         Encoding::Utf16Le | Encoding::Utf16Be => {
             let be = encoding == Encoding::Utf16Be;
@@ -117,7 +122,10 @@ pub fn decode_line_bytes<'a>(data: &'a [u8], start: usize, end: usize, encoding:
                     slice_end -= 2;
                 }
             }
-            decode_utf16_bytes(&data[start..slice_end], be).map(Cow::Owned)
+            // Whole code units only (a truncated file can end mid-unit), and an
+            // empty line is a line: `decode_utf16_bytes` refuses both.
+            let units = &data[start..slice_end - (slice_end - start) % 2];
+            Some(Cow::Owned(decode_utf16_bytes(units, be).unwrap_or_default()))
         }
     }
 }
@@ -462,15 +470,22 @@ mod tests {
         assert!(raw_line_from_bytes(data, &index, 100, Encoding::Utf8).is_none(), "line 100 must return None");
     }
 
-    /// Non-UTF-8 bytes return None (not a panic).
+    /// A bad byte costs that byte, not the line.
     #[test]
-    fn raw_line_from_bytes_invalid_utf8() {
-        // 0xFF 0xFE is not valid UTF-8 — but IS a UTF-16LE BOM.
-        // With Utf8 encoding, this should return None.
-        let data: &[u8] = &[0xFF, 0xFE, b'\n'];
-        let index: Vec<u64> = vec![0, 3];
-        let result = raw_line_from_bytes(data, &index, 0, Encoding::Utf8);
-        assert!(result.is_none(), "invalid UTF-8 bytes must return None, not panic");
+    fn raw_line_from_bytes_keeps_a_line_with_invalid_utf8() {
+        let data: &[u8] = b"ssid=caf\xe9 up\r\n";
+        let index: Vec<u64> = vec![0, data.len() as u64];
+        let line = raw_line_from_bytes(data, &index, 0, Encoding::Utf8);
+        assert_eq!(line.as_deref(), Some("ssid=caf\u{FFFD} up"));
+    }
+
+    /// An empty UTF-16 line is a line, and a file cut mid-unit keeps its last one.
+    #[test]
+    fn raw_line_from_bytes_utf16_blank_and_truncated_lines() {
+        let data: &[u8] = &[b'\r', 0, b'\n', 0, b'h', 0, b'i', 0, b'!'];
+        let index: Vec<u64> = vec![0, 4, 9];
+        assert_eq!(raw_line_from_bytes(data, &index, 0, Encoding::Utf16Le).as_deref(), Some(""));
+        assert_eq!(raw_line_from_bytes(data, &index, 1, Encoding::Utf16Le).as_deref(), Some("hi"));
     }
 
     // ── Encoding detection tests ────────────────────────────────────────

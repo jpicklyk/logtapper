@@ -977,6 +977,22 @@ mod tests {
         assert!(found_source, "the archive must contain a source entry");
     }
 
+    /// Line numbers in bookmarks and analyses point into the exported text, so
+    /// a line that is not valid UTF-8 must still be written.
+    #[tokio::test]
+    async fn an_anonymized_export_keeps_every_line_of_a_file() {
+        let (ctx, tmp) = test_ctx().build();
+        let path = tmp.path().join("in.log");
+        std::fs::write(&path, b"one\nb\xffd\n\nfour\n").unwrap();
+        super::super::sessions::open(ctx.clone(), path.to_str().unwrap(), None).await.unwrap();
+
+        let dest = tmp.path().join("out.lts");
+        run(ctx, options_for(&dest)).await.unwrap();
+        let (text, anonymized) = read_archive(&dest);
+        assert!(anonymized);
+        assert_eq!(text, "one\nb\u{FFFD}d\n\nfour\n");
+    }
+
     /// The source text of every `source/` entry in the archive, concatenated,
     /// plus the manifest's `anonymized` flag.
     fn read_archive(dest: &std::path::Path) -> (String, bool) {
