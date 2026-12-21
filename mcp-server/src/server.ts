@@ -1148,7 +1148,8 @@ server.tool(
     "this tool — read the file back through logtapper_open_file if you need it.\n\n" +
     "GATE for 'export': dest_path's PARENT DIRECTORY must already exist inside the " +
     "MCP open allowlist (see logtapper_settings action 'open_allowlist'); the file " +
-    "itself need not exist yet. A denied destination is HTTP 403 NOT_ALLOWED — " +
+    "itself must not exist: an existing file is refused with 409 CONFLICT, so pick " +
+    "a new name. A denied destination is HTTP 403 NOT_ALLOWED — " +
     "identical whether the parent is outside the allowlist or does not exist, by " +
     "the same anti-probing design as logtapper_open_file. Raw log-line text in the " +
     "document is PII-redacted the same way every other raw-line tool is — by the " +
@@ -1776,7 +1777,8 @@ server.tool(
     "partial result opens as a new, unsaved workspace, so the `.ltw` keeps the " +
     "entries that failed. 'save' " +
     "requires dest_path's PARENT DIRECTORY to already exist inside the open " +
-    "allowlist; the `.ltw` file itself need not exist yet. 'autosave' has no " +
+    "allowlist. It may replace an existing `.ltw`, but any other existing file is " +
+    "refused with 409 CONFLICT. 'autosave' has no " +
     "destination to gate — only workspace_id, constrained to a single path segment. " +
     "'delete' with delete_file=true requires the entry's saved `.ltw` path's PARENT " +
     "DIRECTORY to already be inside the open allowlist (same rule as 'save'), and " +
@@ -1960,7 +1962,8 @@ server.tool(
     "writing anything, and 'run' to actually write the bundle.\n\n" +
     "GATE: dest_path's PARENT DIRECTORY must already exist inside the MCP open " +
     "allowlist (see logtapper_settings action 'open_allowlist'); the file itself " +
-    "need not exist yet. A denied destination is HTTP 403 NOT_ALLOWED — " +
+    "must not exist: an existing file is refused with 409 CONFLICT, so pick a " +
+    "new name. A denied destination is HTTP 403 NOT_ALLOWED — " +
     "identical whether the parent is outside the allowlist or does not exist, " +
     "by the same anti-probing design as logtapper_open_file. Raw log-line text " +
     "in the bundle is PII-redacted the same way every other raw-line tool " +
@@ -2153,7 +2156,8 @@ server.tool(
     "missing events are gone for good (poll faster, or raise `limit`). Sequence " +
     "numbers start at 1 and are per-session.\n\n" +
     "GATE for 'save': dest_path's PARENT DIRECTORY must already exist inside the " +
-    "MCP open allowlist; the file itself need not exist. Denied and " +
+    "MCP open allowlist; the file itself must not exist (409 CONFLICT if it " +
+    "does, so pick a new name). Denied and " +
     "nonexistent both fail identically as NOT_ALLOWED, by the same design as " +
     "logtapper_open_file.",
   {

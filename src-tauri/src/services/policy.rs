@@ -187,6 +187,49 @@ pub fn authorize_write_dest(ctx: &ServiceCtx, raw: &str) -> Result<PathBuf, Serv
     }
 }
 
+/// What a write may replace at its destination, for an `Agent` caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overwrite {
+    /// The destination must not exist yet.
+    Never,
+    /// An existing regular `.ltw` may be replaced: saving a workspace over its
+    /// own file is what "save" means.
+    WorkspaceFile,
+}
+
+/// [`authorize_write_dest`], plus the rule that an agent never replaces a file.
+///
+/// The allowlist names whole directories, usually the folder that holds the
+/// user's logs, so containment alone would let an export land on top of a
+/// capture. `Ui` is exempt: the native dialog asks before replacing.
+///
+/// Checked only after containment passes, so an agent learns that a file exists
+/// only inside directories it may already read. A symlink counts as existing
+/// even under [`Overwrite::WorkspaceFile`]: writing through one could land
+/// outside the allowlist.
+pub fn authorize_file_write(
+    ctx: &ServiceCtx,
+    raw: &str,
+    overwrite: Overwrite,
+) -> Result<PathBuf, ServiceError> {
+    let dest = authorize_write_dest(ctx, raw)?;
+    if matches!(ctx.caller(), Caller::Ui) {
+        return Ok(dest);
+    }
+    let meta = match std::fs::symlink_metadata(&dest) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(dest),
+        Err(e) => return Err(ServiceError::Internal(format!("Failed to check destination: {e}"))),
+    };
+    let is_ltw = dest.extension().is_some_and(|e| e.eq_ignore_ascii_case("ltw"));
+    if overwrite == Overwrite::WorkspaceFile && meta.is_file() && is_ltw {
+        return Ok(dest);
+    }
+    Err(ServiceError::Conflict(
+        "destination already exists; agents may not replace files, so choose a new name".to_string(),
+    ))
+}
+
 /// Refuse a gate-widening mutation from an agent.
 ///
 /// An agent may not edit the open-file allowlist or the anonymizer config: a
@@ -935,6 +978,60 @@ mod tests {
         let dest = format!("{}\\ok.dat:evil", allowed.path().to_string_lossy());
         let err = authorize_write_dest(&ctx, &dest).expect_err("ADS suffix must be refused");
         assert_eq!(err.code(), "INVALID_PATH");
+    }
+
+    #[test]
+    fn authorize_file_write_agent_never_replaces_a_file() {
+        let allowed = tempfile::tempdir().expect("allowlisted dir");
+        let (ctx, _tmp) = test_ctx().agent("mcp").allowlist(allowed.path()).build();
+        let at = |name: &str| allowed.path().join(name).to_string_lossy().to_string();
+        for name in ["capture.log", "work.ltw"] {
+            std::fs::write(at(name), "user data").unwrap();
+        }
+
+        for name in ["capture.log", "work.ltw"] {
+            let err = authorize_file_write(&ctx, &at(name), Overwrite::Never).unwrap_err();
+            assert_eq!(err.code(), "CONFLICT", "{name}");
+        }
+        assert!(authorize_file_write(&ctx, &at("new.log"), Overwrite::Never).is_ok());
+
+        // A workspace save may replace a `.ltw`, and nothing else.
+        assert!(authorize_file_write(&ctx, &at("work.ltw"), Overwrite::WorkspaceFile).is_ok());
+        assert!(authorize_file_write(&ctx, &at("new.ltw"), Overwrite::WorkspaceFile).is_ok());
+        let err = authorize_file_write(&ctx, &at("capture.log"), Overwrite::WorkspaceFile).unwrap_err();
+        assert_eq!(err.code(), "CONFLICT");
+    }
+
+    #[test]
+    fn authorize_file_write_does_not_reveal_files_outside_the_allowlist() {
+        let (ctx, tmp) = test_ctx().agent("mcp").build();
+        let existing = tmp.path().join("secret.log");
+        std::fs::write(&existing, "x").unwrap();
+        let err = authorize_file_write(&ctx, &existing.to_string_lossy(), Overwrite::Never).unwrap_err();
+        assert_eq!(err.code(), "NOT_ALLOWED");
+    }
+
+    #[test]
+    fn authorize_file_write_ui_may_replace() {
+        let (ctx, tmp) = test_ctx().build();
+        let existing = tmp.path().join("mine.lts");
+        std::fs::write(&existing, "x").unwrap();
+        assert!(authorize_file_write(&ctx, &existing.to_string_lossy(), Overwrite::Never).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn authorize_file_write_agent_may_not_write_through_a_symlink() {
+        let allowed = tempfile::tempdir().expect("allowlisted dir");
+        let outside = tempfile::tempdir().expect("outside dir");
+        let (ctx, _tmp) = test_ctx().agent("mcp").allowlist(allowed.path()).build();
+        let link = allowed.path().join("link.ltw");
+        // Dangling, so a plain `exists()` check would call the name free.
+        std::os::unix::fs::symlink(outside.path().join("target.ltw"), &link).unwrap();
+        for overwrite in [Overwrite::Never, Overwrite::WorkspaceFile] {
+            let err = authorize_file_write(&ctx, &link.to_string_lossy(), overwrite).unwrap_err();
+            assert_eq!(err.code(), "CONFLICT", "{overwrite:?}");
+        }
     }
 
     #[test]

@@ -146,8 +146,9 @@ The server exposes tools in these groups:
   criteria
 - **Workspace and settings** — list, load and save workspaces; read settings
   and the shared activity journal; export sessions
-- **File access** — open log files directly, subject to the allowlist in
-  **Settings → General → MCP File Access**
+- **File access** — open log files directly and save exports as new files,
+  subject to the allowlist in **Settings → General → MCP File Access**. Agents
+  can't replace an existing file, except when saving over a workspace (`.ltw`)
 
 Log text reaching an agent is PII-redacted unless you opt out in Settings.
 Agents cannot change the anonymizer, the open-file allowlist or their own raw

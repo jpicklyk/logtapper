@@ -318,7 +318,7 @@ pub fn set_workspace(ctx: &ServiceCtx, analyses: Vec<AnalysisArtifact>) -> Resul
 //
 // ## Destination
 //
-// `export_markdown` authorizes `dest_path` through `policy::authorize_write_dest`
+// `export_markdown` authorizes `dest_path` through `policy::authorize_file_write`
 // before touching any session — `Ui` passes (the save dialog is the consent),
 // an `Agent`'s destination must sit inside the open allowlist. `render_markdown`
 // returns the text to the caller and is reachable from the Tauri command only:
@@ -697,7 +697,7 @@ pub fn render_markdown(ctx: &ServiceCtx, opts: AnalysisMarkdownOptions) -> Resul
 }
 
 /// Render one analysis and write it to `dest_path`. The destination is
-/// authorized via [`policy::authorize_write_dest`] before any session is
+/// authorized via [`policy::authorize_file_write`] before any session is
 /// read; the write runs off the async runtime like `export::run`'s. Journals
 /// `analysis.export` on success.
 pub async fn export_markdown(
@@ -705,7 +705,7 @@ pub async fn export_markdown(
     opts: AnalysisMarkdownOptions,
     dest_path: String,
 ) -> Result<(), ServiceError> {
-    let dest = policy::authorize_write_dest(&ctx, &dest_path)?;
+    let dest = policy::authorize_file_write(&ctx, &dest_path, policy::Overwrite::Never)?;
     let artifact_id = opts.artifact_id.clone();
     let markdown = render_markdown(&ctx, opts)?;
 
@@ -1398,6 +1398,22 @@ mod tests {
             let err = export_markdown(ctx, opts(2), dest.to_string_lossy().to_string()).await.unwrap_err();
             assert_eq!(err.code(), "NOT_ALLOWED");
             assert!(!dest.exists());
+        }
+
+        #[tokio::test]
+        async fn export_agent_never_replaces_an_existing_file() {
+            let (ctx, tmp) = pii_ctx(true, AnonymizerMode::External, false);
+            ctx.state()
+                .mcp_open_allowlist
+                .lock()
+                .unwrap()
+                .allowed_dirs
+                .push(tmp.path().to_string_lossy().to_string());
+            let dest = tmp.path().join("capture.log");
+            std::fs::write(&dest, "the user's log").unwrap();
+            let err = export_markdown(ctx, opts(2), dest.to_string_lossy().to_string()).await.unwrap_err();
+            assert_eq!(err.code(), "CONFLICT");
+            assert_eq!(std::fs::read_to_string(&dest).unwrap(), "the user's log");
         }
 
         #[tokio::test]

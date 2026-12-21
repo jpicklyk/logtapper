@@ -137,7 +137,7 @@ export function GeneralTab(props: GeneralTabProps) {
       </div>
       <div class={styles.section}>
         <div class={styles.sectionTitle}>MCP File Access</div>
-        <span class={styles.labelHint}>Directories an agent may open files from via logtapper_open_file.</span>
+        <span class={styles.labelHint}>Directories where an agent may open files and save new ones. It can't replace a file there, except a workspace (.ltw) it saves, and it can delete a saved workspace.</span>
         <Show when={props.store.allowlist()}>
           {(allowlist) => (
             <>

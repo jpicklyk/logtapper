@@ -401,11 +401,15 @@ fn write_workspace_snapshot(
 /// Collect all open sessions and their artifacts, then write a `.ltw` v4 file
 /// at the caller's chosen destination.
 ///
-/// An `Agent` destination must sit inside the MCP open-file allowlist (see
-/// [`super::policy::authorize_write_dest`]); a `Ui` destination comes from the
+/// An `Agent` destination must sit inside the MCP open-file allowlist and may
+/// replace only an existing `.ltw` (see [`super::policy::authorize_file_write`]); a `Ui` destination comes from the
 /// native save dialog and is written verbatim.
 pub fn save(ctx: &ServiceCtx, options: SaveWorkspaceOptions) -> Result<(), ServiceError> {
-    let dest = super::policy::authorize_write_dest(ctx, &options.dest_path)?;
+    let dest = super::policy::authorize_file_write(
+        ctx,
+        &options.dest_path,
+        super::policy::Overwrite::WorkspaceFile,
+    )?;
 
     let chain = LtwPipelineChain {
         chain: options.pipeline_chain,
@@ -1748,6 +1752,20 @@ mod tests {
         let err = save(&ctx, save_options(&dest)).expect_err("must be refused");
         assert_eq!(err.code(), "NOT_ALLOWED");
         assert!(!dest.exists(), "a refused save must not have written anything");
+    }
+
+    #[test]
+    fn agent_save_replaces_a_workspace_file_but_not_a_log() {
+        let dir = tempfile::tempdir().expect("allowlisted dir");
+        let (ctx, _tmp) = test_ctx().agent("test").allowlist(dir.path()).build();
+        let ltw = dir.path().join("w.ltw");
+        save(&ctx, save_options(&ltw)).expect("first save");
+        save(&ctx, save_options(&ltw)).expect("saving again over the same workspace");
+
+        let log = dir.path().join("capture.log");
+        std::fs::write(&log, "the user's log").unwrap();
+        assert_eq!(save(&ctx, save_options(&log)).unwrap_err().code(), "CONFLICT");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "the user's log");
     }
 
     #[test]
