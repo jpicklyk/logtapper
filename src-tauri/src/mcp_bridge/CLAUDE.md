@@ -94,12 +94,12 @@ nonexistent open-file path render **byte-identically** because `into_response` i
 function of the error — never special-case a route to distinguish them.
 
 The two routes that write a caller-chosen file share one status table (from
-`policy::authorize_write_dest` and the service lookup):
+`policy::authorize_file_write` and the service lookup):
 
-| route | 403 `NOT_ALLOWED` | 400 `INVALID_PATH` | 404 `NOT_FOUND` |
-|---|---|---|---|
-| `POST /mcp/export` | destination's parent outside the allowlist (or missing — indistinguishable) | relative path, no file name, NTFS ADS suffix | — |
-| `POST /mcp/analyses/{artifact_id}/export` | same | same | unknown `artifact_id` |
+| route | 403 `NOT_ALLOWED` | 400 `INVALID_PATH` | 404 `NOT_FOUND` | 409 `CONFLICT` |
+|---|---|---|---|---|
+| `POST /mcp/export` | destination's parent outside the allowlist (or missing — indistinguishable) | relative path, no file name, NTFS ADS suffix | — | destination already exists |
+| `POST /mcp/analyses/{artifact_id}/export` | same | same | unknown `artifact_id` | same |
 
 Both answer `Ack`. The analysis export inlines raw log lines and only ever writes them to
 disk: **no route returns the rendered document** (that would be a bulk raw-text response

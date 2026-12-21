@@ -1133,7 +1133,7 @@ pub fn save_live_capture(
 ) -> Result<u32, ServiceError> {
     use std::io::Write;
 
-    let dest = policy::authorize_write_dest(ctx, output_path)?;
+    let dest = policy::authorize_file_write(ctx, output_path, policy::Overwrite::Never)?;
 
     // Decided before `sessions` is taken — `should_anonymize_for` reads the
     // anonymizer config, and the anonymizer's locks never nest under
@@ -3143,6 +3143,18 @@ schema:
 
     // `authorize_write_dest`'s tests (formerly `authorize_save_dest` here)
     // now live in `services::policy`, next to the consolidated function.
+
+    #[test]
+    fn save_live_capture_by_an_agent_never_replaces_an_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, _tmp) = test_ctx().agent("mcp").allowlist(dir.path()).build();
+        seed_stream_session(&ctx, "s1");
+        let dest = dir.path().join("earlier.log");
+        std::fs::write(&dest, "an earlier capture").unwrap();
+        let err = save_live_capture(&ctx, "s1", &dest.to_string_lossy()).unwrap_err();
+        assert_eq!(err.code(), "CONFLICT");
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "an earlier capture");
+    }
 
     #[test]
     fn save_live_capture_writes_retained_lines_and_journals() {

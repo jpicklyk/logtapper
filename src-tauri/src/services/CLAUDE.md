@@ -107,8 +107,13 @@ indexer and the ADB reader task depend on landing on that runtime. Test doubles
   twin, for a destination that usually doesn't exist yet. `Ui` passes through untouched.
   `Agent`: the destination's **parent directory** (which must exist) is validated the same
   way `authorize_open` validates a whole path; the file name itself must be a single plain
-  segment (no NTFS ADS suffix). This is the **one** write-destination check (export,
-  workspace save, stream save all use it) — never write another.
+  segment (no NTFS ADS suffix). Containment only: use it directly just for a file that is
+  meant to exist (workspace delete).
+- **`authorize_file_write(ctx, raw, overwrite)`** — `authorize_write_dest` plus "an agent
+  never replaces a file": an existing destination is `Conflict`, except that a workspace save
+  (`Overwrite::WorkspaceFile`) may replace a regular `.ltw`. This is the **one**
+  write-destination check (session and analysis export, workspace save, stream save all use
+  it) — never write another.
 - **`should_anonymize_for(ctx, pathway) -> bool`** — the one place the anonymizer *mode*
   (`AnonymizerConfig::mode`: `All` / `External` / `None`, default `External`, written only by
   `settings::set_anonymizer_config`) and the caller's identity become a redaction decision.

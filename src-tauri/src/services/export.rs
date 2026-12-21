@@ -11,7 +11,7 @@
 //!
 //! ## Destination policy
 //!
-//! The export destination is authorized via [`policy::authorize_write_dest`]
+//! The export destination is authorized via [`policy::authorize_file_write`]
 //! — the same write-destination gate `workspace::save` and
 //! `stream::save_live_capture` use. `Ui` passes straight through (the native
 //! save dialog is the consent step); an `Agent`'s destination must be
@@ -283,12 +283,12 @@ pub fn info(ctx: &ServiceCtx) -> Result<ExportAllSessionsInfo, ServiceError> {
 // ---------------------------------------------------------------------------
 
 /// Export every open session into a single `.lts` archive at
-/// `options.dest_path`. Validated via [`authorize_export_dest`] first, so no
+/// `options.dest_path`. Validated via [`policy::authorize_file_write`] first, so no
 /// session data is ever touched for a destination the caller may not write
 /// to. Journals `export.run` with the destination and session count on
 /// success.
 pub async fn run(ctx: ServiceCtx, options: ExportAllOptions) -> Result<(), ServiceError> {
-    let dest = policy::authorize_write_dest(&ctx, &options.dest_path)?;
+    let dest = policy::authorize_file_write(&ctx, &options.dest_path, policy::Overwrite::Never)?;
 
     // Source snapshot helper (outside lock scope).
     enum SourceRef {
@@ -1091,5 +1091,21 @@ mod tests {
             );
             assert_eq!(anonymized, !expect_raw, "{mode:?}/raw_access={raw_access}: manifest flag");
         }
+    }
+
+    #[tokio::test]
+    async fn run_agent_never_replaces_an_existing_file() {
+        let (ctx, tmp) = test_ctx().agent("mcp").with_pii_session("s1", 3).build();
+        ctx.state()
+            .mcp_open_allowlist
+            .lock()
+            .unwrap()
+            .allowed_dirs
+            .push(tmp.path().to_string_lossy().to_string());
+        let dest = tmp.path().join("bugreport.zip");
+        std::fs::write(&dest, "the user's file").unwrap();
+        let err = run(ctx, options_for(&dest)).await.unwrap_err();
+        assert_eq!(err.code(), "CONFLICT");
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "the user's file");
     }
 }
