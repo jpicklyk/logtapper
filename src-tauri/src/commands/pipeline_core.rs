@@ -33,6 +33,7 @@ use crate::processors::correlator::engine::ContinuousCorrelatorState;
 /// Layer 2 processor, avoiding expensive regex parsing.
 pub struct PreFilter {
     tag_union: HashSet<String>,
+    tag_regex_set: Option<RegexSet>,
     ac_automaton: Option<AhoCorasick>,
     regex_set: Option<RegexSet>,
     use_tag_prefilter: bool,
@@ -61,12 +62,29 @@ impl PreFilter {
             None
         };
 
-        let use_tag_prefilter = !desc.has_tag_unfiltered && !desc.tag_union.is_empty();
+        let tag_regex_set = if !desc.tag_regex_patterns.is_empty() {
+            RegexSet::new(&desc.tag_regex_patterns).ok()
+        } else {
+            None
+        };
+
+        // Every pattern compiled on its own, but the combined set can still
+        // exceed the regex size limit. A stage missing part of its patterns
+        // would drop lines a processor wants, so it is switched off instead.
+        let tag_complete = tag_regex_set.is_some() || desc.tag_regex_patterns.is_empty();
+        let content_complete = (ac_automaton.is_some() || desc.ac_patterns.is_empty())
+            && (regex_set.is_some() || desc.regex_patterns.is_empty());
+
+        let use_tag_prefilter = !desc.has_tag_unfiltered
+            && tag_complete
+            && (!desc.tag_union.is_empty() || tag_regex_set.is_some());
         let use_content_prefilter = !desc.has_content_unfiltered
+            && content_complete
             && (ac_automaton.is_some() || regex_set.is_some());
 
         PreFilter {
             tag_union: desc.tag_union,
+            tag_regex_set,
             ac_automaton,
             regex_set,
             use_tag_prefilter,
@@ -81,7 +99,9 @@ impl PreFilter {
         // Level 1: tag check
         if self.use_tag_prefilter {
             if let Some(tag) = quick_extract_tag(raw) {
-                if !self.tag_union.iter().any(|t| tag.starts_with(t.as_str())) {
+                let wanted = self.tag_union.iter().any(|t| tag.starts_with(t.as_str()))
+                    || self.tag_regex_set.as_ref().is_some_and(|rs| rs.is_match(tag));
+                if !wanted {
                     return false;
                 }
             }
@@ -866,34 +886,15 @@ pub fn quick_extract_message(raw: &str) -> Option<&str> {
     }
 
     let search_start = 18;
-    if let Some(pos) = raw[search_start..].find(": ") {
+    // Not a slice: a line that is not logcat after all can have a multi-byte
+    // character across this offset.
+    if let Some(pos) = raw.get(search_start..)?.find(": ") {
         let msg_start = search_start + pos + 2;
         if msg_start < raw.len() {
             return Some(&raw[msg_start..]);
         }
     }
     None
-}
-
-/// Extract the leading literal (non-metacharacter) prefix from a regex pattern.
-pub fn extract_regex_literal_prefix(pattern: &str) -> Option<String> {
-    let mut prefix = String::new();
-    for b in pattern.bytes() {
-        if matches!(
-            b,
-            b'.' | b'*' | b'+' | b'?' | b'(' | b')' | b'[' | b']'
-                | b'{' | b'}' | b'^' | b'$' | b'|' | b'\\'
-        ) {
-            break;
-        }
-        prefix.push(b as char);
-    }
-    let prefix = prefix.trim_end_matches('/').to_string();
-    if prefix.is_empty() {
-        None
-    } else {
-        Some(prefix)
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -904,6 +905,9 @@ pub fn extract_regex_literal_prefix(pattern: &str) -> Option<String> {
 struct PreFilterDescriptor {
     /// Union of all tag literals across Layer 2 processors.
     tag_union: HashSet<String>,
+    /// Tag regexes, matched whole: they are unanchored, so no literal part of
+    /// one can stand in for it.
+    tag_regex_patterns: Vec<String>,
     /// True if any Layer 2 processor has no tag filter → disables tag pre-filter.
     has_tag_unfiltered: bool,
     /// Aho-Corasick literal substring patterns (MessageContains / MessageContainsAny).
@@ -923,6 +927,8 @@ fn collect_prefilter_info(
     correlator_defs: &[(String, Arc<CorrelatorDef>)],
 ) -> PreFilterDescriptor {
     let mut tag_union: HashSet<String> = HashSet::new();
+    let mut tag_regex_patterns: Vec<String> = Vec::new();
+    let mut tag_regex_seen: HashSet<String> = HashSet::new();
     let mut has_tag_unfiltered = false;
     let mut ac_patterns: Vec<String> = Vec::new();
     let mut ac_seen: HashSet<String> = HashSet::new();
@@ -957,9 +963,7 @@ fn collect_prefilter_info(
                         }
                         FilterRule::TagRegex { pattern } => {
                             has_tag_filter = true;
-                            if let Some(prefix) = extract_regex_literal_prefix(pattern) {
-                                tag_union.insert(prefix);
-                            }
+                            add_regex(pattern, &mut tag_regex_patterns, &mut tag_regex_seen);
                         }
                         FilterRule::MessageContains { value } => {
                             has_any_message_filter = true;
@@ -1005,9 +1009,7 @@ fn collect_prefilter_info(
                     tag_union.insert(tag.clone());
                 }
                 if let Some(pattern) = &transition.filter.tag_regex {
-                    if let Some(prefix) = extract_regex_literal_prefix(pattern) {
-                        tag_union.insert(prefix);
-                    }
+                    add_regex(pattern, &mut tag_regex_patterns, &mut tag_regex_seen);
                 }
             } else {
                 all_transitions_have_tag = false;
@@ -1046,9 +1048,7 @@ fn collect_prefilter_info(
                     }
                     FilterRule::TagRegex { pattern } => {
                         has_tag_filter = true;
-                        if let Some(prefix) = extract_regex_literal_prefix(pattern) {
-                            tag_union.insert(prefix);
-                        }
+                        add_regex(pattern, &mut tag_regex_patterns, &mut tag_regex_seen);
                     }
                     FilterRule::MessageContains { value } => {
                         has_any_message_filter = true;
@@ -1078,6 +1078,7 @@ fn collect_prefilter_info(
 
     PreFilterDescriptor {
         tag_union,
+        tag_regex_patterns,
         has_tag_unfiltered,
         ac_patterns,
         regex_patterns,
@@ -1094,44 +1095,6 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     use crate::processors::state_tracker::engine::build_defaults;
-
-    // ── extract_regex_literal_prefix ─────────────────────────────────────────
-
-    #[test]
-    fn extract_prefix_simple_tag() {
-        assert_eq!(
-            extract_regex_literal_prefix(r"NetworkMonitor/\d+"),
-            Some("NetworkMonitor".into())
-        );
-    }
-
-    #[test]
-    fn extract_prefix_with_groups() {
-        assert_eq!(
-            extract_regex_literal_prefix(r"NetworkMonitor/(\d+)"),
-            Some("NetworkMonitor".into())
-        );
-    }
-
-    #[test]
-    fn extract_prefix_exact_tag() {
-        assert_eq!(
-            extract_regex_literal_prefix("ActivityManager"),
-            Some("ActivityManager".into())
-        );
-    }
-
-    #[test]
-    fn extract_prefix_starts_with_metachar() {
-        assert_eq!(extract_regex_literal_prefix(r".*NetworkMonitor"), None);
-        assert_eq!(extract_regex_literal_prefix(r"(foo)"), None);
-        assert_eq!(extract_regex_literal_prefix(r"\d+"), None);
-    }
-
-    #[test]
-    fn extract_prefix_empty_pattern() {
-        assert_eq!(extract_regex_literal_prefix(""), None);
-    }
 
     // ── Gap 1a: quick_extract_tag ─────────────────────────────────────────────
 
@@ -1168,6 +1131,7 @@ mod tests {
         tag_union.insert(tag.to_string());
         PreFilter {
             tag_union,
+            tag_regex_set: None,
             ac_automaton: None,
             regex_set: None,
             use_tag_prefilter: true,
@@ -1198,6 +1162,7 @@ mod tests {
                 s.insert("OnlyThisTag".to_string());
                 s
             },
+            tag_regex_set: None,
             ac_automaton: None,
             regex_set: None,
             use_tag_prefilter: false,
@@ -1214,6 +1179,44 @@ mod tests {
         let pf = make_prefilter_with_tag("ConnectivityService");
         let line = "03-13 11:33:42.416  1000  2723  5261 D ConnectivityServiceHandler: some event";
         assert!(pf.should_process(line));
+    }
+
+    fn tag_regex_prefilter(pattern: &str) -> PreFilter {
+        let def: ReporterDef = serde_yaml::from_str(&format!(
+            "meta: {{ id: r, name: R }}\npipeline:\n  - stage: filter\n    rules:\n      - type: tag_regex\n        pattern: '{pattern}'\n"
+        ))
+        .unwrap();
+        PreFilter::build(&[("r".to_string(), Arc::new(def))], &[], &[], &[])
+    }
+
+    /// Whatever tag the filter rule itself would accept must get through.
+    #[test]
+    fn prefilter_never_drops_a_tag_its_regex_matches() {
+        for (pattern, tag) in [
+            ("Wifi|Bluetooth", "BluetoothAdapter"),
+            ("Monitor/[0-9]+", "NetworkMonitor/101"),
+            ("Wifis?Service", "WifiService"),
+            ("^(Foo|Bar)$", "Bar"),
+            ("(?i)activitymanager", "ActivityManager"),
+        ] {
+            let pf = tag_regex_prefilter(pattern);
+            assert!(pf.use_tag_prefilter, "{pattern}: the stage must stay on");
+            let line = format!("03-13 11:33:42.416  1000  2723  5261 D {tag}: some event");
+            assert!(pf.should_process(&line), "{pattern} matches {tag}");
+            let other = "03-13 11:33:42.416  1000  2723  5261 D Unrelated: some event";
+            assert!(!pf.should_process(other), "{pattern} does not match Unrelated");
+        }
+    }
+
+    /// `quick_extract_message` runs on every line, logcat or not.
+    #[test]
+    fn quick_extract_survives_a_multibyte_char_at_the_fixed_offset() {
+        let line = "1234567890123456é7: text that is long enough";
+        assert!(!line.is_char_boundary(17));
+        let shifted = format!("1{line}");
+        assert!(!shifted.is_char_boundary(18), "fixture must straddle byte 18");
+        assert_eq!(quick_extract_message(&shifted), None);
+        assert_eq!(quick_extract_tag(&shifted), None);
     }
 
     // ── Gap 1c: collect_prefilter_info / transformer exclusion ───────────────

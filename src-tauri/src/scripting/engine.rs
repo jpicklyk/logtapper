@@ -158,9 +158,15 @@ impl ScriptEngine {
             }
         };
 
-        self.engine
-            .run_ast_with_scope(scope, &ast)
-            .map_err(|e| e.to_string())?;
+        // A script's top-level `let`s stay in the scope after it returns. They
+        // must go before the next line, or the scope grows with every line and
+        // each run gets slower than the last.
+        let base_len = scope.len();
+        let outcome = self.engine.run_ast_with_scope(scope, &ast);
+        if let Err(e) = outcome {
+            scope.rewind(base_len);
+            return Err(e.to_string());
+        }
 
         let updated_vars = scope
             .get_value::<Dynamic>("vars")
@@ -168,6 +174,7 @@ impl ScriptEngine {
 
         let emissions = drain_emissions(scope);
         let field_enrichments = drain_fields(scope, input.fields);
+        scope.rewind(base_len);
 
         Ok(ScriptResult { updated_vars, emissions, field_enrichments })
     }
@@ -176,5 +183,64 @@ impl ScriptEngine {
 impl Default for ScriptEngine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::line::{LineContext, PipelineContext};
+    use crate::processors::vars::VarStore;
+
+    fn line(n: usize) -> LineContext {
+        LineContext {
+            source_line_num: n,
+            tag: Arc::from("T"),
+            message: Arc::from("m"),
+            raw: Arc::from("m"),
+            pid: 0,
+            tid: 0,
+            timestamp: 0,
+            level: crate::core::line::LogLevel::Info,
+            source_id: Arc::from("s"),
+            fields: Default::default(),
+            annotations: vec![],
+        }
+    }
+
+    fn run(engine: &mut ScriptEngine, src: &str, n: usize) -> Result<ScriptResult, String> {
+        let (line, vars, ctx) = (line(n), VarStore::new(&[]), PipelineContext {
+            source_type: crate::core::session::SourceType::Logcat,
+            source_name: Arc::from("s"),
+            is_streaming: false,
+            sections: Arc::from([]),
+        });
+        engine.run_script(
+            src,
+            &BridgeInput { line: &line, fields: &[], vars: &vars, history: &[], pipeline_ctx: &ctx },
+        )
+    }
+
+    /// Leftover locals made every line slower than the one before it.
+    #[test]
+    fn script_locals_do_not_pile_up_while_vars_still_accumulate() {
+        let mut engine = ScriptEngine::new();
+        let src = r#"let a = 1; let b = a + 1; vars.total = (vars.total ?? 0) + b;"#;
+        for n in 0..50 {
+            run(&mut engine, src, n).unwrap();
+        }
+        assert_eq!(engine.scope.as_ref().unwrap().len(), 4, "line, fields, vars, _emits");
+        let last = run(&mut engine, src, 50).unwrap();
+        let vars = last.updated_vars.cast::<rhai::Map>();
+        assert_eq!(vars["total"].as_int().unwrap(), 102);
+    }
+
+    #[test]
+    fn a_failing_script_leaves_no_locals_behind() {
+        let mut engine = ScriptEngine::new();
+        for n in 0..5 {
+            assert!(run(&mut engine, r#"let a = 1; throw "no";"#, n).is_err());
+        }
+        assert_eq!(engine.scope.as_ref().unwrap().len(), 4);
     }
 }
