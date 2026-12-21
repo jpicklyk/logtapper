@@ -39,11 +39,12 @@ import {
   syncWorkspaceEnvelope,
 } from '@bridge/commands';
 import {
+  onWorkspaceAgentLoad,
   onWorkspaceAutoSaved,
   onWorkspaceListChanged,
   onWorkspaceRestored,
 } from '@bridge/events';
-import type { AnalysisArtifact, LtwEditorTab } from '@bridge/types';
+import type { AnalysisArtifact, LoadWorkspaceV4Result, LtwEditorTab } from '@bridge/types';
 import type { WorkspaceIdentity } from '@bridge/workspaceTypes';
 import { createEmptyWorkspace } from '@bridge/workspaceTypes';
 import {
@@ -527,6 +528,34 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
       }
     };
 
+    /**
+     * Make an opened `.ltw` the active workspace.
+     *
+     * It gets its OWN list entry (React's `addWorkspaceEntry`), never the
+     * active entry re-pointed at it: that re-point dropped the previously
+     * active workspace from the list while leaving its
+     * `autoSavePath`/`lastAutoSaveAt` attached to the newly opened file.
+     * Keying the entry on the manifest's own workspace id (rather than a fresh
+     * uuid as React does) makes reopening the same `.ltw` idempotent instead of
+     * growing a duplicate entry each time; a legacy file with no id still gets
+     * a fresh one.
+     */
+    const adoptWorkspace = (
+      workspaceId: string | null,
+      name: string,
+      filePath: string | null,
+    ): void => {
+      const id = workspaceId ?? createEmptyWorkspace().id;
+      if (list().some((w) => w.id === id)) patch(id, { name, filePath, dirty: false });
+      else {
+        setList((prev) => [
+          ...prev,
+          { id, name, filePath, dirty: false, autoSavePath: null, lastAutoSaveAt: null },
+        ]);
+      }
+      setActiveId(id);
+    };
+
     const openWorkspace = async (path: string): Promise<void> => {
       if (!(await flushForTransition())) return;
       const result = await loadWorkspaceV4(path);
@@ -537,31 +566,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
       // the emptiness into the outgoing workspace's file.
       await beginWorkspaceSwitch().catch(() => undefined);
       await teardownWorkspace();
-      // The opened `.ltw` gets its OWN list entry (React's `addWorkspaceEntry`),
-      // never the active entry re-pointed at it: that re-point dropped the
-      // previously active workspace from the list while leaving its
-      // `autoSavePath`/`lastAutoSaveAt` attached to the newly opened file.
-      // Keying the entry on the manifest's own workspace id (rather than a
-      // fresh uuid as React does) makes reopening the same `.ltw` idempotent
-      // instead of growing a duplicate entry each time; a legacy file with no
-      // id still gets a fresh one.
-      const id = result.workspaceId ?? createEmptyWorkspace().id;
-      const known = list().some((w) => w.id === id);
-      if (known) patch(id, { name: result.workspaceName, filePath: path, dirty: false });
-      else {
-        setList((prev) => [
-          ...prev,
-          {
-            id,
-            name: result.workspaceName,
-            filePath: path,
-            dirty: false,
-            autoSavePath: null,
-            lastAutoSaveAt: null,
-          },
-        ]);
-      }
-      setActiveId(id);
+      adoptWorkspace(result.workspaceId, result.workspaceName, path);
       await applyRestore(
         planExplicitOpen(result.sessions),
         result.sessionData,
@@ -573,74 +578,57 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
       persistAppState();
     };
 
-    /**
-     * Read a workspace's `.ltw` for its workspace-owned shell — the layout
-     * blob and the analyses — replaying no sessions. `layout: undefined` when
-     * there is no candidate or the read failed (the value `applyRestore`
-     * treats as "leave the remembered blob alone"), and `analyses: null` for
-     * the same cases (leave the backend store alone).
-     */
-    const loadShellOnly = async (
-      ws: WorkspaceIdentity,
-    ): Promise<{ layout: unknown; analyses: AnalysisArtifact[] | null }> => {
-      const candidate = ws.filePath ?? ws.autoSavePath ?? null;
-      if (!candidate) return { layout: undefined, analyses: null };
-      const result = await loadWorkspaceV4(candidate).catch(() => null);
-      return result ? { layout: result.layout, analyses: result.analyses } : { layout: undefined, analyses: null };
-    };
-
     const startupRestore = async (): Promise<void> => {
       const ws = active();
       if (!ws) return;
-      // A CLI startup file (double-click) wins: that file is what the user
-      // asked for, so the `.ltw` auto-restore is skipped entirely — same rule
-      // as React's `useStartupRestore`.
+      // `consumeStartupFile()` `.take()`s the backend value once per process,
+      // so this is the only chance to act on a double-clicked file.
       const startupPath = await consumeStartupFile();
       if (disposed) return;
       const mirror = readMirror(storage);
       const { storedTabs, tabPaths } = mirrorToStoredTabs(mirror);
-      if (startupPath) {
-        // `consumeStartupFile()` `.take()`s the backend value once per process,
-        // so this is the only chance to act on it: the file the user
-        // double-clicked has to be *opened*, not merely used as the reason to
-        // skip the `.ltw` restore. React does this in `useStartupFile`; Solid
-        // has no second consumer, so the path is prepended to the mirror's
-        // loads here (first, so it lands as the leading tab).
-        const plan = planStartupRestore({ sessions: [], storedTabs, tabPaths, hasLocalLayout: true });
-        const loads = plan.loads.some((l) => normalizePath(l.path) === normalizePath(startupPath))
-          ? plan.loads
-          : [{ path: startupPath, dataIndex: null }, ...plan.loads];
-        // The `.ltw` manifest is deliberately not replayed — but its layout
-        // blob still has to be read, or the first save after a double-click
-        // start writes `{ solid: … }` alone and strips React's keys from the
-        // file; and its analyses are the workspace's, not the manifest's, so
-        // they come back too (the double-clicked file joins this workspace,
-        // it does not replace it). A failed read passes `undefined`/`null`,
-        // which leaves the remembered blob and the backend store alone.
-        const shell = await loadShellOnly(ws);
-        if (disposed) return;
-        await applyRestore({ ...plan, loads }, [], shell.layout, [], shell.analyses);
-        pushEnvelope();
-        return;
-      }
       const candidate = ws.filePath ?? ws.autoSavePath ?? null;
-      const result = candidate ? await loadWorkspaceV4(candidate).catch(() => null) : null;
+      let result: LoadWorkspaceV4Result | null = null;
+      let failure: string | null = null;
+      if (candidate) {
+        try {
+          result = await loadWorkspaceV4(candidate);
+        } catch (e) {
+          failure = `Could not open workspace "${ws.name}" (${candidate}): ${String(e)}. `
+            + 'Its file was left unchanged, and your open logs are in a new workspace.';
+        }
+      }
       if (disposed) return;
+      // The workspace on screen must never be one whose file was not read: the
+      // next autosave would replace that file with whatever is open.
+      if (failure !== null) installFreshWorkspace();
+
+      const plan = planStartupRestore({
+        sessions: result?.sessions ?? [],
+        storedTabs,
+        tabPaths,
+        // The mirror standing in for React's localStorage layout: when it
+        // holds tabs we already know the strip's shape, so the `.ltw` view
+        // state is not replayed over it.
+        hasLocalLayout: mirror.tabPaths.length > 0,
+      });
+      // A double-clicked file joins this workspace, it does not replace it. So
+      // the whole workspace is restored with it: anything left out here would
+      // be missing from the next save. The file leads the strip, reusing its
+      // own planned load (and bookmarks) when the workspace already has it.
+      if (startupPath) {
+        const isStartup = (path: string): boolean => normalizePath(path) === normalizePath(startupPath);
+        const own = plan.loads.find((l) => isStartup(l.path)) ?? { path: startupPath, dataIndex: null };
+        plan.loads = [own, ...plan.loads.filter((l) => l !== own)];
+      }
       await applyRestore(
-        planStartupRestore({
-          sessions: result?.sessions ?? [],
-          storedTabs,
-          tabPaths,
-          // The mirror standing in for React's localStorage layout: when it
-          // holds tabs we already know the strip's shape, so the `.ltw` view
-          // state is not replayed over it.
-          hasLocalLayout: mirror.tabPaths.length > 0,
-        }),
+        plan,
         result?.sessionData ?? [],
         result?.layout ?? null,
         result?.editorTabs ?? [],
         result?.analyses ?? null,
       );
+      if (failure !== null) setWarnings((prev) => [failure, ...prev]);
       pushEnvelope();
     };
 
@@ -650,6 +638,12 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
       if (id === activeId()) return;
       const target = list().find((w) => w.id === id);
       if (!target) return;
+      // Read the target first. A `.ltw` that cannot be read must not become the
+      // active workspace: the next autosave would replace it with whatever is
+      // open. The error reaches the caller with the current workspace intact.
+      const candidate = target.filePath ?? target.autoSavePath ?? null;
+      const result = candidate ? await loadWorkspaceV4(candidate) : null;
+      if (disposed) return;
       // Flush the outgoing workspace BEFORE the suppression window and the
       // teardown — see `flushForTransition`.
       if (!(await flushForTransition())) return;
@@ -660,8 +654,7 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
       await teardownWorkspace();
       setActiveId(id);
       persistAppState();
-      const candidate = target.filePath ?? target.autoSavePath ?? null;
-      if (!candidate) {
+      if (!result) {
         // Nothing to load, so `applyRestore` never runs: drop the outgoing
         // workspace's blob by hand or the next save would write its React
         // layout keys into this one's `.ltw`.
@@ -673,11 +666,6 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
         pushEnvelope();
         return;
       }
-      // A failed load propagates: the target is already active (matching the
-      // backend), its sessions are closed, and the caller shows the error —
-      // silently landing on an empty workspace hides a missing `.ltw`.
-      const result = await loadWorkspaceV4(candidate);
-      if (disposed) return;
       await applyRestore(
         planExplicitOpen(result.sessions),
         result.sessionData,
@@ -860,6 +848,47 @@ export function createWorkspaceStore(deps: WorkspaceStoreDeps): WorkspaceStore {
           lastAutoSaveAt: payload.savedAt,
           dirty: false,
         });
+        persistAppState();
+      }),
+    );
+
+    // An agent's workspace load runs in the backend, which closes and opens the
+    // sessions itself. Bracket it like a restore of our own, so none of that
+    // counts as an edit of the workspace being left, then adopt the new one.
+    let agentLoading = false;
+    track(
+      onWorkspaceAgentLoad((payload) => {
+        if (disposed) return;
+        if (payload.phase === 'started') {
+          if (agentLoading) return;
+          agentLoading = true;
+          restoreDepth += 1;
+          cancelPending();
+          // The backend saved the outgoing workspace just before this event.
+          const outgoing = activeId();
+          if (outgoing !== null) patch(outgoing, { dirty: false });
+          return;
+        }
+        if (!agentLoading) return;
+        agentLoading = false;
+        const { workspaceId } = payload;
+        if (workspaceId !== null) {
+          adoptWorkspace(workspaceId, payload.workspaceName, payload.ltwPath);
+          lastLayoutBlob = payload.layout ?? null;
+          const solid = readSolidLayout(payload.layout);
+          if (solid) deps.shellLayout?.apply(solid);
+          setPendingEditorTabs([...payload.editorTabs]);
+        }
+        setWarnings(payload.warnings);
+        restoreDepth -= 1;
+        if (workspaceId === null) {
+          // Cut short: what is open now matches no saved workspace.
+          installFreshWorkspace();
+          setWarnings([`An agent's load of workspace "${payload.workspaceName}" did not finish.`]);
+          return;
+        }
+        persistMirror();
+        pushEnvelope();
         persistAppState();
       }),
     );

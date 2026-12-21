@@ -323,6 +323,9 @@ export type WorkspaceRestoredEvent = Omit<Generated.WorkspaceRestoredEvent, 'sou
 };
 
 /** Rust `action` field is a `String`; only these two values are ever emitted. */
+export type WorkspaceAgentLoadEvent = Omit<Generated.WorkspaceAgentLoadEvent, 'phase'> & {
+  phase: 'started' | 'finished';
+};
 export type WorkspaceListChangedEvent = Omit<Generated.WorkspaceListChangedEvent, 'action'> & {
   action: 'renamed' | 'deleted';
 };

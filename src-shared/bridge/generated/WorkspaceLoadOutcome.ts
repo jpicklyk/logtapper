@@ -3,7 +3,6 @@ import type { LoadWorkspaceResult } from "./LoadWorkspaceResult";
 import type { RestoredSession } from "./RestoredSession";
 
 /**
- * A whole agent-driven workspace open: [`begin_switch`], [`load`], then open
- * and [`restore_session`] every manifest entry in order.
+ * The result of an agent-driven workspace open ([`load_and_restore`]).
  */
 export type WorkspaceLoadOutcome = { workspace: LoadWorkspaceResult, sessions: Array<RestoredSession>, };

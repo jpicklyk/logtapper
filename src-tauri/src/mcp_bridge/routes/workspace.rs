@@ -32,9 +32,10 @@
 //! TypeScript (`src-shared/workspace/*.ts`) — trust assessment, drift
 //! detection, artifact/session pairing, auto-run scheduling. An agent has no
 //! frontend to run them, so `POST /mcp/workspace/load` calls
-//! `services::workspace::load_and_restore`, which arms the autosave
-//! switch-suppression window, reads the manifest and then opens and restores
-//! every session in it **sequentially**. One entry failing (file moved,
+//! `services::workspace::load_and_restore`, a full workspace switch: it saves
+//! the open workspace, reads the manifest, closes the open sessions, and then
+//! opens and restores every session in the file **sequentially**. The desktop
+//! follows along through `workspace-agent-load`. One entry failing (file moved,
 //! unreadable, outside the allowlist) is recorded on that entry's `error` and
 //! the remaining entries still restore, so a partially-recoverable workspace
 //! comes back partially rather than not at all.
@@ -103,8 +104,8 @@ pub(crate) struct LoadWorkspaceBody {
     pub path: String,
 }
 
-/// Open a `.ltw` end to end: arm the switch window, read the manifest, then
-/// open and restore every session it names.
+/// Switch to a `.ltw` end to end: save and close what is open, then open and
+/// restore every session the file names.
 pub(crate) async fn h_load_workspace(
     State(ctx): State<BridgeCtx>,
     headers: HeaderMap,

@@ -174,6 +174,7 @@ export type { WatchMatchEvent } from './WatchMatchEvent';
 export type { WatchUpdateEvent } from './WatchUpdateEvent';
 export type { WireError } from './WireError';
 export type { WireErrorDetail } from './WireErrorDetail';
+export type { WorkspaceAgentLoadEvent } from './WorkspaceAgentLoadEvent';
 export type { WorkspaceAutoSavedEvent } from './WorkspaceAutoSavedEvent';
 export type { WorkspaceEntry } from './WorkspaceEntry';
 export type { WorkspaceList } from './WorkspaceList';
