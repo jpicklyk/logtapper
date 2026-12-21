@@ -323,19 +323,19 @@ impl LineSourceFactory for AdbLineSource {
         // Log stderr from adb so errors surface in the dev console.
         if let Some(stderr) = child.stderr.take() {
             tokio::spawn(async move {
-                let mut lines = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
+                let mut reader = BufReader::new(stderr);
+                while let Ok(Some(line)) = read_line_lossy(&mut reader).await {
                     eprintln!("[adb stderr] {line}");
                 }
             });
         }
 
-        // Dedicated reader task: `next_line()` is not cancellation-safe inside
+        // Dedicated reader task: reading a line is not cancellation-safe inside
         // `tokio::select!`, channel `recv()` is.
         let (line_tx, line_rx) = tokio::sync::mpsc::channel::<String>(1024);
         tokio::spawn(async move {
-            let mut reader = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
+            let mut reader = BufReader::new(stdout);
+            while let Ok(Some(line)) = read_line_lossy(&mut reader).await {
                 if line_tx.send(line).await.is_err() {
                     break; // Main task dropped the receiver (cancelled)
                 }
@@ -348,6 +348,26 @@ impl LineSourceFactory for AdbLineSource {
             handle: Box::new(ChildHandle(child)),
         })
     }
+}
+
+/// The next line without its line ending, or `None` at end of input.
+///
+/// Not `AsyncBufReadExt::lines`, which returns an error for a line that is not
+/// valid UTF-8. Apps log arbitrary bytes, and that error ended the capture.
+async fn read_line_lossy<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+) -> std::io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    if reader.read_until(b'\n', &mut buf).await? == 0 {
+        return Ok(None);
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+    }
+    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
 }
 
 // ---------------------------------------------------------------------------
@@ -2236,6 +2256,16 @@ schema:
     }
 
     // ── Pure parsers (moved from commands/adb.rs) ──────────────────────────
+
+    #[tokio::test]
+    async fn a_line_with_invalid_utf8_does_not_end_the_capture() {
+        let mut input: &[u8] = b"first\r\nbad \xff byte\n\nlast";
+        let mut lines = Vec::new();
+        while let Some(line) = read_line_lossy(&mut input).await.unwrap() {
+            lines.push(line);
+        }
+        assert_eq!(lines, ["first", "bad \u{FFFD} byte", "", "last"]);
+    }
 
     #[test]
     fn parse_adb_devices_reads_serial_state_and_model() {

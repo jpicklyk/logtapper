@@ -552,16 +552,11 @@ const DETECT_SAMPLE_BYTES: usize = 256 * 1024;
 
 fn detect_source_type_with_encoding(data: &[u8], encoding: Encoding) -> SourceType {
     let sample = &data[..data.len().min(DETECT_SAMPLE_BYTES)];
-    let decoded_buf: String;
-    let text: &str = match encoding {
-        Encoding::Utf8 => match std::str::from_utf8(sample) {
-            Ok(s) => s,
-            // The sample window can split a multi-byte character at its edge.
-            // Keep the valid prefix: discarding the whole sample would leave
-            // `text` empty, and every check below would fall through to the
-            // `Logcat` default regardless of what the file actually contains.
-            Err(e) => std::str::from_utf8(&sample[..e.valid_up_to()]).unwrap_or(""),
-        },
+    let text: std::borrow::Cow<str> = match encoding {
+        // Lossy: the window can split a character at its edge, and a stray
+        // invalid byte near the top must not hide the rest of the sample, or
+        // every check below would fall through to the `Logcat` default.
+        Encoding::Utf8 => String::from_utf8_lossy(sample),
         Encoding::Utf16Le | Encoding::Utf16Be => {
             let skip = encoding.bom_len();
             // `decode_utf16_bytes` rejects an odd byte count outright, which
@@ -570,10 +565,10 @@ fn detect_source_type_with_encoding(data: &[u8], encoding: Encoding) -> SourceTy
             // number of code units is enough.
             let raw = &sample[skip..];
             let raw = &raw[..raw.len() - raw.len() % 2];
-            decoded_buf = decode_utf16_bytes(raw, encoding == Encoding::Utf16Be).unwrap_or_default();
-            &decoded_buf
+            decode_utf16_bytes(raw, encoding == Encoding::Utf16Be).unwrap_or_default().into()
         }
     };
+    let text: &str = &text;
 
     // Samsung dumpstate files start with "== dumpstate:" and are a superset of bugreport.
     // Standard ADB bugreports start with "Bugreport format version:".
@@ -1064,9 +1059,9 @@ pub(crate) fn build_section_index(
 }
 
 /// Extract a raw line from mmap bytes using the line_index.
-fn extract_raw_line<'a>(raw_data: &'a [u8], line_index: &[u64], line_num: usize) -> &'a str {
+fn extract_raw_line<'a>(raw_data: &'a [u8], line_index: &[u64], line_num: usize) -> std::borrow::Cow<'a, str> {
     if line_num >= line_index.len() {
-        return "";
+        return "".into();
     }
     let start = line_index[line_num] as usize;
     let end = if line_num + 1 < line_index.len() {
@@ -1075,7 +1070,7 @@ fn extract_raw_line<'a>(raw_data: &'a [u8], line_index: &[u64], line_num: usize)
         raw_data.len()
     };
     if start > raw_data.len() || end > raw_data.len() || start > end {
-        return "";
+        return "".into();
     }
     let bytes = &raw_data[start..end];
     // Trim trailing newline
@@ -1086,7 +1081,7 @@ fn extract_raw_line<'a>(raw_data: &'a [u8], line_index: &[u64], line_num: usize)
     } else {
         bytes
     };
-    std::str::from_utf8(trimmed).unwrap_or("")
+    String::from_utf8_lossy(trimmed)
 }
 
 pub(crate) fn parser_for(source_type: &SourceType) -> Box<dyn LogParser> {
