@@ -131,14 +131,15 @@ pub async fn update_stream_transformers(
 // get_package_pids
 // ---------------------------------------------------------------------------
 
-/// Resolve a package name to its current PID(s) on the device.
+/// Resolve a package name to its current PID(s) on the device this session
+/// captures from.
 #[tauri::command]
 pub async fn get_package_pids(
     app: AppHandle,
-    device_serial: String,
+    session_id: String,
     package_name: String,
 ) -> Result<Vec<u32>, String> {
-    Ok(stream::package_pids(&ui_ctx(&app), &device_serial, &package_name).await?)
+    Ok(stream::session_package_pids(&ui_ctx(&app), &session_id, &package_name).await?)
 }
 
 // ---------------------------------------------------------------------------

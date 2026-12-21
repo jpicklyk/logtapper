@@ -6,6 +6,7 @@ import {
   createFilter,
   getFilteredLines,
   getLines,
+  getPackagePids,
   searchLogs,
 } from '@bridge/commands';
 import { onFilterProgress, onSearchProgress } from '@bridge/events';
@@ -21,7 +22,7 @@ import styles from './QueryBar.module.css';
 const LEVELS: readonly LogLevel[] = ['Verbose', 'Debug', 'Info', 'Warn', 'Error', 'Fatal'];
 
 const FILTER_CHIPS: readonly { label: string; hint: string }[] = [
-  { label: 'package:', hint: 'Filter by app package name' },
+  { label: 'package:', hint: 'Filter by app package name (device captures only)' },
   { label: 'tag:', hint: 'Filter by logcat tag (substring)' },
   { label: 'level:E', hint: 'Filter by level: V D I W E F' },
   { label: 'message:', hint: 'Filter by message text (substring)' },
@@ -30,6 +31,8 @@ const FILTER_CHIPS: readonly { label: string; hint: string }[] = [
 const TOP_TAGS = 8;
 const TEXT_DEBOUNCE_MS = 250;
 const TIME_DEBOUNCE_MS = 400;
+/** How often a live capture is checked for a filtered app restarting. */
+const PACKAGE_REFRESH_MS = 3000;
 
 /** True when a bare key press would otherwise type into `target`. */
 function isEditable(target: EventTarget | null): boolean {
@@ -44,6 +47,9 @@ export interface QueryBarProps {
   /** Gates Ctrl+F focus — false when another pane holds keyboard focus.
    *  Defaults to true: today's shell mounts exactly one query bar at a time. */
   active?: boolean;
+  /** The session is a running capture, so a `package:` filter keeps following
+   *  the app across restarts. */
+  live?: boolean;
   /**
    * Registers this bar's `FilterScan` instance (L4) as the live-stream
    * incremental-match target **for `sessionId`** — App.tsx owns the registry
@@ -87,6 +93,11 @@ export function QueryBar(props: QueryBarProps) {
   const scan = new FilterScan({
     commands: { createFilter, getFilteredLines, cancelFilter, closeFilter, getLines },
     listen: onFilterProgress,
+    packagePids: untrack(() => props.store).packagePids(sessionId),
+    resolvePackagePids: async (names) =>
+      new Map(await Promise.all(
+        names.map(async (name) => [name, await getPackagePids(sessionId, name)] as const),
+      )),
   });
   const runner = createSearchRunner({
     controller,
@@ -102,6 +113,12 @@ export function QueryBar(props: QueryBarProps) {
   // only" toggle both narrow through the same two controller line-set keys.
   createEffect(() => {
     controller.setLineSet(sessionId, 'filter', scan.lines());
+  });
+
+  createEffect(() => {
+    if (!props.live) return;
+    const timer = setInterval(() => void scan.refreshPackagePids(), PACKAGE_REFRESH_MS);
+    onCleanup(() => clearInterval(timer));
   });
 
   const [mode, setMode] = createSignal<QueryMode>(initial.mode);
@@ -453,6 +470,9 @@ export function QueryBar(props: QueryBarProps) {
         </div>
         <Show when={scan.parseError() ?? scan.error()}>
           {(message) => <div class={styles.parseError}>{message()}</div>}
+        </Show>
+        <Show when={scan.notice()}>
+          {(message) => <div class={styles.notice}>{message()}</div>}
         </Show>
       </Show>
     </div>

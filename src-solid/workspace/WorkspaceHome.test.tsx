@@ -110,7 +110,6 @@ function fakeLiveStreamStore(
     updateProcessors: vi.fn(() => Promise.resolve()),
     updateTrackers: vi.fn(() => Promise.resolve()),
     updateTransformers: vi.fn(() => Promise.resolve()),
-    resolvePackagePids: vi.fn(() => Promise.resolve([])),
     saveCapture: vi.fn(() => Promise.resolve(0)),
     dispose: vi.fn(),
   } as unknown as LiveStreamStore;
