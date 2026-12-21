@@ -1,5 +1,5 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { ActivityEntry, AgentRequestEvent, AdbStreamStopped, AdbTrackerUpdate, FileIndexProgress, FileIndexComplete, SearchProgress, FilterProgress, PipelineProgress, PipelineCompleteEvent, ChainUpdateEvent, CatalogUpdateEvent, UpdatesAvailableEvent, BookmarkUpdateEvent, AnalysisUpdateEvent, WatchMatchEvent, WatchUpdateEvent, LoadResult, SessionClosedEvent, WorkspaceAutoSavedEvent, WorkspaceRestoredEvent, WorkspaceListChangedEvent, LtsEditorTabPayload, FocusContext, NavRequest } from './types';
+import type { ActivityEntry, AgentRequestEvent, AdbStreamStopped, AdbTrackerUpdate, FileIndexProgress, FileIndexComplete, SearchProgress, FilterProgress, PipelineProgress, PipelineCompleteEvent, ChainUpdateEvent, CatalogUpdateEvent, UpdatesAvailableEvent, BookmarkUpdateEvent, AnalysisUpdateEvent, WatchMatchEvent, WatchUpdateEvent, LoadResult, SessionClosedEvent, WorkspaceAutoSavedEvent, WorkspaceRestoredEvent, WorkspaceListChangedEvent, WorkspaceAgentLoadEvent, LtsEditorTabPayload, FocusContext, NavRequest } from './types';
 
 // ---------------------------------------------------------------------------
 // ADB streaming events
@@ -368,6 +368,18 @@ export function onWorkspaceListChanged(
   cb: (payload: WorkspaceListChangedEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<WorkspaceListChangedEvent>('workspace-list-changed', (e) => cb(e.payload));
+}
+
+/**
+ * Brackets an agent's workspace load: `started` before the backend closes the
+ * open sessions, then exactly one `finished` describing the workspace that is
+ * open now (`workspaceId: null` when the load was cut short). The sessions
+ * that close and open in between are not edits of the active workspace.
+ */
+export function onWorkspaceAgentLoad(
+  cb: (payload: WorkspaceAgentLoadEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<WorkspaceAgentLoadEvent>('workspace-agent-load', (e) => cb(e.payload));
 }
 
 // ---------------------------------------------------------------------------

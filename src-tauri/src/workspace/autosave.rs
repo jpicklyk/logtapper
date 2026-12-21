@@ -62,7 +62,7 @@ const SWITCH_SUPPRESSION_MS: u64 = 30_000;
 /// covers a realistic concurrent working set plus recent history for crash
 /// recovery, while bounding growth from churned/deleted workspace ids whose
 /// files linger and are no longer referenced.
-const EVICT_KEEP: usize = 10;
+pub(crate) const EVICT_KEEP: usize = 10;
 
 /// The last frontend-supplied workspace "shell". The backend can snapshot
 /// sessions + artifacts on its own, but the workspace name, editor tabs, layout
@@ -182,7 +182,7 @@ pub fn switch_suppression_active(state: &AppState) -> bool {
 /// or a legacy envelope stamped before a poisoned-lock degrade) and is never
 /// treated as divergent, so "first session added to an empty workspace" still
 /// flushes normally.
-fn session_snapshot_diverges(expected: &[String], live: &[String]) -> bool {
+pub(crate) fn session_snapshot_diverges(expected: &[String], live: &[String]) -> bool {
     if expected.is_empty() {
         return false;
     }

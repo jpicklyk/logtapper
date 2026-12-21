@@ -1760,8 +1760,9 @@ server.tool(
   "Manage LogTapper workspaces (`.ltw` files) — the saved set of open sessions, " +
     "pipeline chain, and editor layout. Use 'list' to see every known workspace, " +
     "'current' for what the backend currently believes the active workspace is, " +
-    "'load' to open a `.ltw` end-to-end (opens and restores every session it " +
-    "names), 'save' to write a `.ltw` to a caller-chosen path, 'autosave' to " +
+    "'load' to switch to a `.ltw` end-to-end (saves the workspace that is open, " +
+    "closes its sessions, live captures included, then opens and restores every " +
+    "session the file names), 'save' to write a `.ltw` to a caller-chosen path, 'autosave' to " +
     "write to the app-owned per-workspace autosave slot (no destination to choose), " +
     "'rename' to change a workspace's app-state display name, and 'delete' to " +
     "remove a workspace from the app-state list (optionally also deleting its " +
@@ -1771,7 +1772,9 @@ server.tool(
     "NOT_ALLOWED — and then opens every session the manifest names through that " +
     "SAME allowlist check again (a `.ltw` is a list of file paths; honouring one " +
     "blindly would be an allowlist bypass). One entry failing does not abort the " +
-    "rest — check `sessions[i].error` in the response for a partial result. 'save' " +
+    "rest — check `sessions[i].error` in the response for a partial result. A " +
+    "partial result opens as a new, unsaved workspace, so the `.ltw` keeps the " +
+    "entries that failed. 'save' " +
     "requires dest_path's PARENT DIRECTORY to already exist inside the open " +
     "allowlist; the `.ltw` file itself need not exist yet. 'autosave' has no " +
     "destination to gate — only workspace_id, constrained to a single path segment. " +

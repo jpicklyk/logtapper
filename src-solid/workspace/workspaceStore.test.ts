@@ -6,6 +6,7 @@ import type {
   AppStateFile,
   Bookmark,
   LoadWorkspaceV4Result,
+  WorkspaceAgentLoadEvent,
   WorkspaceEntry,
 } from '@bridge/types';
 import {
@@ -54,8 +55,14 @@ vi.mock('@bridge/commands', () => ({
 }));
 
 type ListChanged = (p: { workspaceId: string; action: string }) => void;
-const listeners: { list: ListChanged[]; auto: ((p: unknown) => void)[]; restored: ((p: unknown) => void)[] } = {
-  list: [], auto: [], restored: [],
+type AgentLoad = (p: WorkspaceAgentLoadEvent) => void;
+const listeners: {
+  list: ListChanged[];
+  auto: ((p: unknown) => void)[];
+  restored: ((p: unknown) => void)[];
+  agentLoad: AgentLoad[];
+} = {
+  list: [], auto: [], restored: [], agentLoad: [],
 };
 const unlistened: string[] = [];
 
@@ -67,6 +74,10 @@ vi.mock('@bridge/events', () => ({
   onWorkspaceAutoSaved: (cb: (p: unknown) => void) => {
     listeners.auto.push(cb);
     return Promise.resolve(() => unlistened.push('auto'));
+  },
+  onWorkspaceAgentLoad: (cb: AgentLoad) => {
+    listeners.agentLoad.push(cb);
+    return Promise.resolve(() => unlistened.push('agentLoad'));
   },
   onWorkspaceRestored: (cb: (p: unknown) => void) => {
     listeners.restored.push(cb);
@@ -182,6 +193,7 @@ beforeEach(() => {
   listeners.list.length = 0;
   listeners.auto.length = 0;
   listeners.restored.length = 0;
+  listeners.agentLoad.length = 0;
   unlistened.length = 0;
   created = [];
   getAppStateMock.mockResolvedValue(appState([], null));
@@ -630,7 +642,7 @@ describe('switchWorkspace', () => {
     expect(store.activeId()).toBe('b');
   });
 
-  it('surfaces a failed load after the switch has torn down the old sessions', async () => {
+  it('surfaces a failed load and stays in the current workspace, sessions open', async () => {
     getAppStateMock.mockResolvedValue(
       appState([entry('a', { ltwPath: 'C:/a.ltw' }), entry('b', { ltwPath: 'C:/missing.ltw' })], 'a'),
     );
@@ -641,8 +653,14 @@ describe('switchWorkspace', () => {
     await fakes.actions.openPath('a1.log');
 
     await expect(store.switchWorkspace('b')).rejects.toThrow('NOT_FOUND');
-    expect(fakes.closed).toEqual(['sess-1']);
-    expect(store.activeId()).toBe('b');
+    expect(fakes.closed).toEqual([]);
+    expect(store.activeId()).toBe('a');
+
+    // The defect this pins: 'b' used to be active by now, so the next save
+    // wrote whatever was open over the file that could not be read.
+    await fakes.actions.openPath('a2.log');
+    await store.autoSave();
+    expect(saveWorkspaceV4Mock.mock.calls.map(([o]) => o.destPath)).toEqual(['C:/a.ltw']);
   });
 
   it('is a no-op for the already-active workspace', async () => {
@@ -708,6 +726,72 @@ describe('switchWorkspace', () => {
     expect(store.activeId()).toBe('a');
     expect(beginSwitchMock).not.toHaveBeenCalled();
     expect(fakes.closed).toEqual([]);
+  });
+});
+
+// ── an agent's workspace load ────────────────────────────────────────────────
+
+describe('agent workspace load', () => {
+  const event = (over: Partial<WorkspaceAgentLoadEvent>): WorkspaceAgentLoadEvent => ({
+    phase: 'started', workspaceId: null, workspaceName: 'B', ltwPath: null,
+    editorTabs: [], layout: null, warnings: [], ...over,
+  });
+  const emit = (over: Partial<WorkspaceAgentLoadEvent>): void => {
+    for (const cb of listeners.agentLoad) cb(event(over));
+  };
+
+  async function inWorkspaceA(): Promise<{ fakes: Fakes; store: WorkspaceStore }> {
+    getAppStateMock.mockResolvedValue(appState([entry('a', { ltwPath: 'C:/a.ltw' })], 'a'));
+    const fakes = makeFakes();
+    const store = build(fakes);
+    await store.hydrate();
+    await fakes.actions.openPath('a1.log');
+    return { fakes, store };
+  }
+
+  it('moves to the loaded workspace without saving its sessions into the old one', async () => {
+    vi.useFakeTimers();
+    const { fakes, store } = await inWorkspaceA();
+
+    emit({ phase: 'started' });
+    await fakes.actions.close('sess-1');
+    await fakes.actions.openPath('b1.log');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(saveWorkspaceV4Mock).not.toHaveBeenCalled();
+
+    emit({ phase: 'finished', workspaceId: 'b', ltwPath: 'C:/b.ltw', layout: { leftPaneWidth: 260 } });
+    expect(store.activeId()).toBe('b');
+    expect(store.dirty()).toBe(false);
+    expect(store.list().map((w) => [w.id, w.filePath])).toEqual([['a', 'C:/a.ltw'], ['b', 'C:/b.ltw']]);
+
+    // Later edits autosave again, into B, keeping the layout keys B came with.
+    await fakes.actions.openPath('b2.log');
+    await vi.advanceTimersByTimeAsync(500);
+    expect(saveWorkspaceV4Mock).toHaveBeenCalledTimes(1);
+    const saved = saveWorkspaceV4Mock.mock.calls[0]![0];
+    expect(saved).toMatchObject({ workspaceId: 'b', destPath: 'C:/b.ltw' });
+    expect(saved.layout).toMatchObject({ leftPaneWidth: 260 });
+  });
+
+  it('shows what did not reopen', async () => {
+    const { store } = await inWorkspaceA();
+    emit({ phase: 'started' });
+    emit({ phase: 'finished', workspaceId: 'copy', warnings: ['Failed to reopen "gone.log": NOT_FOUND'] });
+    expect(store.warnings()).toEqual(['Failed to reopen "gone.log": NOT_FOUND']);
+    expect(store.active()!.filePath).toBeNull();
+  });
+
+  it('a load that was cut short leaves neither workspace to be saved over', async () => {
+    const { fakes, store } = await inWorkspaceA();
+    emit({ phase: 'started' });
+    emit({ phase: 'finished' });
+    expect(store.activeId()).not.toBe('a');
+    expect(store.warnings()[0]).toContain('did not finish');
+
+    await fakes.actions.openPath('x.log');
+    await store.autoSave();
+    expect(saveWorkspaceV4Mock).not.toHaveBeenCalled();
+    expect(autoSaveWorkspaceMock).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -802,7 +886,7 @@ describe('startupRestore', () => {
     expect(fakes.opened.sort()).toEqual(['from-manifest.log', 'opened-later.log']);
   });
 
-  it('opens the CLI startup file first, alongside the mirror, without replaying the manifest', async () => {
+  it('opens the CLI startup file first, then restores the whole workspace with it', async () => {
     getAppStateMock.mockResolvedValue(appState([entry('a', { ltwPath: 'C:/a.ltw' })], 'a'));
     startupFileMock.mockResolvedValue('D:/dropped.log');
     loadWorkspaceV4Mock.mockResolvedValue(ltw({
@@ -816,9 +900,64 @@ describe('startupRestore', () => {
     await store.hydrate();
     await store.startupRestore();
     // `consumeStartupFile()` takes the backend value once per process, so a
-    // double-clicked file that is not opened here is lost for good. It leads;
-    // the mirror follows; the `.ltw` manifest is deliberately not replayed.
-    expect(fakes.opened).toEqual(['D:/dropped.log', 'mirrored.log']);
+    // double-clicked file that is not opened here is lost for good. It leads,
+    // and the workspace it joins follows: a manifest entry left out here would
+    // be missing from the next autosave.
+    expect(fakes.opened).toEqual(['D:/dropped.log', 'mirrored.log', 'from-manifest.log']);
+  });
+
+  it('a CLI startup file does not cost the workspace its bookmarks and chains', async () => {
+    getAppStateMock.mockResolvedValue(appState([entry('a', { ltwPath: 'C:/a.ltw' })], 'a'));
+    startupFileMock.mockResolvedValue('D:/second.log');
+    const data = (id: string): ReturnType<typeof emptySessionData> => ({
+      ...emptySessionData(), bookmarks: [{ id } as never], activeProcessorIds: [`chain-${id}`] as never[],
+    });
+    loadWorkspaceV4Mock.mockResolvedValue(ltw({
+      sessions: [manifestSession('D:/first.log'), manifestSession('D:/second.log')],
+      sessionData: [data('bm-first'), data('bm-second')],
+    }));
+    const fakes = makeFakes();
+    fakes.store[SOLID_MIRROR_KEY] = JSON.stringify({
+      activeWorkspaceId: 'a', tabPaths: ['D:/first.log', 'D:/second.log'], activeTabPath: 'D:/first.log',
+    });
+    const store = build(fakes);
+    await store.hydrate();
+    await store.startupRestore();
+
+    // The double-clicked file is one the workspace already holds: it leads,
+    // and each session still gets its own artifacts.
+    expect(fakes.opened).toEqual(['D:/second.log', 'D:/first.log']);
+    const restored = restoreSessionMock.mock.calls.map(([o]) => o as { sessionId: string; bookmarks: { id: string }[]; activeProcessorIds: string[] });
+    expect(restored.map((o) => [o.sessionId, o.bookmarks[0]!.id, o.activeProcessorIds[0]])).toEqual([
+      ['sess-1', 'bm-second', 'chain-bm-second'],
+      ['sess-2', 'bm-first', 'chain-bm-first'],
+    ]);
+  });
+
+  it('an unreadable .ltw at startup is reported and never saved over', async () => {
+    getAppStateMock.mockResolvedValue(appState([entry('a', { ltwPath: 'X:/offline.ltw' })], 'a'));
+    loadWorkspaceV4Mock.mockRejectedValue(new Error('unreadable'));
+    const fakes = makeFakes();
+    fakes.store[SOLID_MIRROR_KEY] = JSON.stringify({
+      activeWorkspaceId: 'a', tabPaths: ['open.log'], activeTabPath: 'open.log',
+    });
+    const store = build(fakes);
+    await store.hydrate();
+    await store.startupRestore();
+
+    // The user keeps their open logs and is told what happened.
+    expect(fakes.opened).toEqual(['open.log']);
+    expect(store.warnings()[0]).toContain('X:/offline.ltw');
+    // 'a' is still listed, pointing at its file, but it is not what is active.
+    expect(store.list().find((w) => w.id === 'a')!.filePath).toBe('X:/offline.ltw');
+    expect(store.activeId()).not.toBe('a');
+
+    await fakes.actions.openPath('another.log');
+    await store.autoSave();
+    expect(saveWorkspaceV4Mock).not.toHaveBeenCalled();
+    expect(autoSaveWorkspaceMock.mock.calls[0]![0].workspaceId).toBe(store.activeId());
+    // Nor may a backend flush: no envelope may point at the unread file.
+    expect(syncWorkspaceEnvelopeMock.mock.calls.every(([o]) => o.workspaceId !== 'a')).toBe(true);
   });
 
   it('does not open the CLI startup file twice when the mirror already holds it', async () => {
@@ -836,9 +975,8 @@ describe('startupRestore', () => {
   });
 
   it("keeps React's layout keys when a CLI startup file won", async () => {
-    // The `.ltw` is read for its blob only: nothing from its manifest is
-    // replayed, but the first save after a double-click start must still
-    // read-modify-write the file rather than stripping React's keys.
+    // The first save after a double-click start must read-modify-write the
+    // file's blob rather than stripping React's keys.
     getAppStateMock.mockResolvedValue(appState([entry('a', { ltwPath: 'C:/a.ltw' })], 'a'));
     startupFileMock.mockResolvedValue('D:/dropped.log');
     loadWorkspaceV4Mock.mockResolvedValue(ltw({
@@ -943,7 +1081,7 @@ describe('workspace-owned analyses cross the restore', () => {
     expect(order).toEqual(['load:C:/appdata/a.ltw', 'analyses:in', 'open:in.log']);
   });
 
-  it('a CLI startup file joins the workspace, so its analyses still come back even though the manifest is not replayed', async () => {
+  it('a CLI startup file joins the workspace, so its analyses come back first', async () => {
     getAppStateMock.mockResolvedValue(appState([entry('a', { ltwPath: 'C:/a.ltw' })], 'a'));
     startupFileMock.mockResolvedValue('D:/dropped.log');
     const fakes = makeFakes();
@@ -951,7 +1089,7 @@ describe('workspace-owned analyses cross the restore', () => {
     const store = build(fakes);
     await store.hydrate();
     await store.startupRestore();
-    expect(order).toEqual(['load:C:/a.ltw', 'analyses:in', 'open:D:/dropped.log']);
+    expect(order).toEqual(['load:C:/a.ltw', 'analyses:in', 'open:D:/dropped.log', 'open:in.log']);
   });
 
   it('touches the store neither at startup with no candidate nor when the startup-time read fails', async () => {
@@ -981,7 +1119,7 @@ describe('workspace-owned analyses cross the restore', () => {
     expect(order).toEqual(['load:C:/ws/in.ltw', 'begin-switch', 'analyses:', 'analyses:in', 'open:in.log']);
   });
 
-  it('a switch clears the outgoing analyses after arming the switch and before reading the target, then installs the target\'s', async () => {
+  it('a switch reads the target first, then clears the outgoing analyses inside the switch window and installs the target\'s', async () => {
     getAppStateMock.mockResolvedValue(
       appState([entry('a', { ltwPath: 'C:/a.ltw' }), entry('b', { ltwPath: 'C:/b.ltw' })], 'a'),
     );
@@ -992,7 +1130,7 @@ describe('workspace-owned analyses cross the restore', () => {
     await fakes.actions.openPath('a1.log');
     order.length = 0;
     await store.switchWorkspace('b');
-    expect(order).toEqual(['begin-switch', 'analyses:', 'load:C:/b.ltw', 'analyses:in', 'open:in.log']);
+    expect(order).toEqual(['load:C:/b.ltw', 'begin-switch', 'analyses:', 'analyses:in', 'open:in.log']);
   });
 
   it('switching into a workspace that has no .ltw yet leaves the store cleared', async () => {
@@ -1283,7 +1421,7 @@ describe('dispose', () => {
     await Promise.resolve();
     await Promise.resolve();
     store.dispose();
-    expect(unlistened.sort()).toEqual(['auto', 'list', 'restored']);
+    expect(unlistened.sort()).toEqual(['agentLoad', 'auto', 'list', 'restored']);
   });
 
   it('cancels a pending auto-save debounce', async () => {

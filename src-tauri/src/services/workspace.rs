@@ -721,8 +721,7 @@ pub struct RestoredSession {
     pub error: Option<String>,
 }
 
-/// A whole agent-driven workspace open: [`begin_switch`], [`load`], then open
-/// and [`restore_session`] every manifest entry in order.
+/// The result of an agent-driven workspace open ([`load_and_restore`]).
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceLoadOutcome {
@@ -730,22 +729,130 @@ pub struct WorkspaceLoadOutcome {
     pub sessions: Vec<RestoredSession>,
 }
 
-/// Open a workspace end to end: arm the autosave switch window, read the
-/// `.ltw`, then open each session it names and restore that session's
+/// Payload of the `workspace-agent-load` event, which brackets
+/// [`load_and_restore`]: `"started"` before the open workspace is torn down,
+/// then exactly one `"finished"`.
+///
+/// Between the two, the sessions closing and opening are not edits of the
+/// workspace on screen, so the desktop must not autosave them into it. On
+/// `"finished"` it adopts the workspace described here.
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceAgentLoadEvent {
+    /// `"started"` or `"finished"`.
+    pub phase: String,
+    /// The workspace now open. Null on `"started"`, and on a `"finished"` whose
+    /// load was cut short, when no saved workspace matches what is open.
+    pub workspace_id: Option<String>,
+    pub workspace_name: String,
+    /// The `.ltw` that autosave may write from now on. Null when some sessions
+    /// did not reopen: the file still holds more than the screen does.
+    pub ltw_path: Option<String>,
+    pub editor_tabs: Vec<LtwEditorTab>,
+    #[ts(type = "unknown")]
+    pub layout: Option<LtwLayout>,
+    pub warnings: Vec<String>,
+}
+
+/// Emits `"started"` when created and `"finished"` when dropped. Drop is what
+/// makes the pair reliable: a bridge client that disconnects cancels the load
+/// mid-way, and a desktop left waiting would never autosave again.
+struct AgentLoadBracket<'a> {
+    ctx: &'a ServiceCtx,
+    outcome: WorkspaceAgentLoadEvent,
+}
+
+impl<'a> AgentLoadBracket<'a> {
+    fn start(ctx: &'a ServiceCtx, workspace_name: &str) -> Self {
+        let bracket = Self {
+            ctx,
+            outcome: WorkspaceAgentLoadEvent {
+                phase: "started".to_string(),
+                workspace_id: None,
+                workspace_name: workspace_name.to_string(),
+                ltw_path: None,
+                editor_tabs: vec![],
+                layout: None,
+                warnings: vec![],
+            },
+        };
+        bracket.emit();
+        bracket
+    }
+
+    fn emit(&self) {
+        self.ctx.events().emit_json(
+            "workspace-agent-load",
+            serde_json::to_value(&self.outcome).unwrap_or_default(),
+        );
+    }
+}
+
+impl Drop for AgentLoadBracket<'_> {
+    fn drop(&mut self) {
+        self.outcome.phase = "finished".to_string();
+        self.emit();
+    }
+}
+
+/// Write the workspace that is open now to its own file, before
+/// [`load_and_restore`] tears it down.
+///
+/// Uses the cached envelope, like the background flush, and skips in the same
+/// cases: nothing cached yet, or live sessions that are not the envelope's.
+fn save_outgoing(ctx: &ServiceCtx) -> Result<(), ServiceError> {
+    let state = ctx.state();
+    let Some(envelope) = lock_svc(&state.workspace_envelope, "workspace_envelope")?.clone() else {
+        return Ok(());
+    };
+    if autosave::switch_suppression_active(state) {
+        return Err(ServiceError::Conflict(
+            "another workspace switch is in progress; try again when it has finished".to_string(),
+        ));
+    }
+    if autosave::session_snapshot_diverges(&envelope.session_ids, &snapshot_session_ids(state)?) {
+        return Ok(());
+    }
+    let entries = collect_session_data(state)?;
+    let analyses = super::snapshot::snapshot_workspace_analyses(state);
+    let ws_dir = workspaces_dir(ctx)?;
+    autosave::write_flush_blocking(
+        &autosave::flush_dest(&envelope, &ws_dir),
+        &ws_dir,
+        &app_state_path(ctx)?,
+        &envelope,
+        &entries,
+        &analyses,
+        &state.ltw_write_lock,
+        &state.app_state_write_lock,
+        autosave::EVICT_KEEP,
+    )
+    .map_err(|e| ServiceError::Internal(format!("the open workspace could not be saved: {e}")))?;
+    Ok(())
+}
+
+/// Switch to a workspace end to end: save the open one, read the `.ltw`, close
+/// the open sessions, then open each session the file names and restore its
 /// artifacts.
 ///
 /// This is the **agent** entry point. The desktop does not call it: the
 /// frontend runs its own restore rules (`src-shared/workspace/*.ts`) —
 /// trust assessment, drift detection, artifact/session pairing, auto-run
 /// scheduling — over the same primitives, and those rules stay in TypeScript
-/// (plans/service-layer-phase1.md "Out of scope").
+/// (plans/service-layer-phase1.md "Out of scope"). It is told about the switch
+/// through [`WorkspaceAgentLoadEvent`].
+///
+/// Everything that can fail as a whole happens before the first session
+/// closes, so an unreadable `.ltw` leaves the open workspace as it was.
 ///
 /// Sessions are opened **sequentially**, not concurrently: each open takes
 /// the `sessions` lock and closes any stale session for the same path, and a
 /// deterministic order makes the emitted `session-opened` /
 /// `workspace-restored` stream reproducible for the frontend watching it.
 /// One entry failing (file moved, unreadable, outside the agent's allowlist)
-/// is recorded on that entry and the rest still restore.
+/// is recorded on that entry and the rest still restore. The result is then
+/// adopted as a new, unsaved workspace: autosaving it into the `.ltw` would
+/// delete the entries that failed.
 ///
 /// Every open goes through [`super::sessions::open`], so an agent's workspace
 /// load cannot reach a file its allowlist would refuse — a `.ltw` is a list
@@ -754,82 +861,122 @@ pub async fn load_and_restore(
     ctx: &ServiceCtx,
     path: &str,
 ) -> Result<WorkspaceLoadOutcome, ServiceError> {
-    begin_switch(ctx)?;
+    let authorized = super::policy::authorize_open(ctx, path)?;
+    // Before the read: loading the file that is already open must not bring
+    // back what it held before its last few edits.
+    save_outgoing(ctx)?;
     let workspace = load(ctx, path)?;
+
+    begin_switch(ctx)?;
+    // With no envelope a background flush has nothing to write, however long
+    // the restore takes; the suppression window alone lapses after a while.
+    *lock_svc(&ctx.state().workspace_envelope, "workspace_envelope")? = None;
+    let mut bracket = AgentLoadBracket::start(ctx, &workspace.workspace_name);
+
+    for id in snapshot_session_ids(ctx.state())? {
+        super::sessions::close(ctx, &id)?;
+    }
+    // Replaces the outgoing workspace's analyses. Before the sessions, so that
+    // legacy per-session analyses merge on top instead of being wiped.
+    super::analyses::set_workspace(ctx, workspace.analyses.clone())?;
 
     let mut sessions = Vec::with_capacity(workspace.sessions.len());
     for (index, manifest) in workspace.sessions.iter().enumerate() {
-        let data = workspace.session_data.get(index);
-
-        let override_type = match manifest.source_type_override.as_deref() {
-            None => None,
-            Some(label) => match crate::core::session::SourceType::from_label(label) {
-                Some(t) => Some(t),
-                None => {
-                    sessions.push(RestoredSession {
-                        file_path: manifest.file_path.clone(),
-                        session_ids: vec![],
-                        restored: vec![],
-                        error: Some(format!("Unknown source type '{label}'")),
-                    });
-                    continue;
-                }
-            },
-        };
-
-        let opened =
-            super::sessions::open(ctx.clone(), &manifest.file_path, override_type).await;
-        let opened = match opened {
-            Ok(results) => results,
-            Err(e) => {
-                sessions.push(RestoredSession {
-                    file_path: manifest.file_path.clone(),
-                    session_ids: vec![],
-                    restored: vec![],
-                    error: Some(e.message()),
-                });
-                continue;
-            }
-        };
-
-        let session_ids: Vec<String> = opened.iter().map(|r| r.session_id.clone()).collect();
-
-        // A `.lts` entry expands into several sessions and carries its own
-        // per-session artifacts inside the bundle (already restored by
-        // `sessions::open`), so the manifest's single artifact slot applies
-        // only to the first produced session — which for every non-`.lts`
-        // entry is the only one.
-        let mut restored = Vec::new();
-        if let (Some(first), Some(data)) = (session_ids.first(), data) {
-            restored.push(restore_session(
-                ctx,
-                RestoreSessionOptions {
-                    session_id: first.clone(),
-                    bookmarks: data.bookmarks.clone(),
-                    analyses: data.analyses.clone(),
-                    active_processor_ids: data.active_processor_ids.clone(),
-                    disabled_processor_ids: data.disabled_processor_ids.clone(),
-                },
-            )?);
-        }
-
-        sessions.push(RestoredSession {
-            file_path: manifest.file_path.clone(),
-            session_ids,
-            restored,
-            error: None,
-        });
+        sessions.push(restore_entry(ctx, manifest, workspace.session_data.get(index)).await);
     }
 
-    // Workspace-owned analyses (top-level `analyses.json`) replace the store
-    // wholesale, mirroring what the frontend's restore does via
-    // `setWorkspaceAnalyses`.
-    super::analyses::set_workspace(ctx, workspace.analyses.clone())?;
+    bracket.outcome.warnings = sessions
+        .iter()
+        .filter_map(|s| s.error.as_ref().map(|e| format!("Failed to reopen \"{}\": {e}", s.file_path)))
+        .collect();
+    let complete = bracket.outcome.warnings.is_empty();
+    let workspace_id = workspace
+        .workspace_id
+        .clone()
+        .filter(|_| complete)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let ltw_path = complete.then(|| authorized.to_string_lossy().to_string());
+
+    autosave::cache_envelope(
+        ctx.state(),
+        WorkspaceEnvelope {
+            workspace_id: workspace_id.clone(),
+            workspace_name: workspace.workspace_name.clone(),
+            ltw_path: ltw_path.clone(),
+            editor_tabs: workspace.editor_tabs.clone(),
+            layout: workspace.layout.clone(),
+            pipeline_chain: workspace.pipeline_chain.clone(),
+            // Stamped by cache_envelope from the live session set; ignored here.
+            session_ids: Vec::new(),
+            updated_at: now_ms(),
+        },
+    );
+    bracket.outcome.workspace_id = Some(workspace_id);
+    bracket.outcome.ltw_path = ltw_path;
+    bracket.outcome.editor_tabs = workspace.editor_tabs.clone();
+    bracket.outcome.layout = workspace.layout.clone();
+    drop(bracket);
 
     Ok(WorkspaceLoadOutcome {
         workspace,
         sessions,
     })
+}
+
+/// Open one manifest entry and restore its artifacts. Never fails: the reason
+/// goes on [`RestoredSession::error`].
+async fn restore_entry(
+    ctx: &ServiceCtx,
+    manifest: &LtwManifestSession,
+    data: Option<&LoadWorkspaceSessionData>,
+) -> RestoredSession {
+    let mut entry = RestoredSession {
+        file_path: manifest.file_path.clone(),
+        session_ids: vec![],
+        restored: vec![],
+        error: None,
+    };
+
+    let override_type = match manifest.source_type_override.as_deref() {
+        None => None,
+        Some(label) => match crate::core::session::SourceType::from_label(label) {
+            Some(t) => Some(t),
+            None => {
+                entry.error = Some(format!("Unknown source type '{label}'"));
+                return entry;
+            }
+        },
+    };
+
+    match super::sessions::open(ctx.clone(), &manifest.file_path, override_type).await {
+        Ok(opened) => entry.session_ids = opened.iter().map(|r| r.session_id.clone()).collect(),
+        Err(e) => {
+            entry.error = Some(e.message());
+            return entry;
+        }
+    }
+
+    // A `.lts` entry expands into several sessions and carries its own
+    // per-session artifacts inside the bundle (already restored by
+    // `sessions::open`), so the manifest's single artifact slot applies
+    // only to the first produced session — which for every non-`.lts`
+    // entry is the only one.
+    if let (Some(first), Some(data)) = (entry.session_ids.first(), data) {
+        match restore_session(
+            ctx,
+            RestoreSessionOptions {
+                session_id: first.clone(),
+                bookmarks: data.bookmarks.clone(),
+                analyses: data.analyses.clone(),
+                active_processor_ids: data.active_processor_ids.clone(),
+                disabled_processor_ids: data.disabled_processor_ids.clone(),
+            },
+        ) {
+            Ok(restored) => entry.restored.push(restored),
+            Err(e) => entry.error = Some(e.message()),
+        }
+    }
+    entry
 }
 
 // ---------------------------------------------------------------------------
@@ -2017,5 +2164,152 @@ mod tests {
             "workspace::workspace_dir no longer joins {WORKSPACES_SUBDIR:?} \
              — services::workspace::workspaces_dir would now target a different directory"
         );
+    }
+
+    // -- agent load is a switch ----------------------------------------------
+
+    fn cache_as_open(ctx: &ServiceCtx, id: &str, ltw: &Path) {
+        sync_envelope(
+            ctx,
+            SyncWorkspaceEnvelopeOptions {
+                workspace_id: id.to_string(),
+                workspace_name: format!("Workspace {id}"),
+                ltw_path: Some(ltw.to_string_lossy().to_string()),
+                editor_tabs: vec![],
+                layout: None,
+                pipeline_chain: vec![],
+                disabled_chain_ids: vec![],
+            },
+        )
+        .unwrap();
+    }
+
+    fn analysis(id: &str) -> AnalysisArtifact {
+        AnalysisArtifact {
+            id: id.to_string(),
+            title: id.to_string(),
+            created_at: 1,
+            sections: vec![],
+            legacy_session_id: None,
+        }
+    }
+
+    async fn open_log(ctx: &ServiceCtx, dir: &Path, name: &str) -> String {
+        let path = dir.join(name);
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        crate::services::sessions::open(ctx.clone(), path.to_str().unwrap(), None)
+            .await
+            .unwrap()
+            .remove(0)
+            .session_id
+    }
+
+    fn file_names(ltw: &Path) -> Vec<String> {
+        let data = ltw_v4::read_ltw(ltw).unwrap();
+        let mut names: Vec<String> = data
+            .manifest
+            .sessions
+            .iter()
+            .map(|s| Path::new(&s.file_path).file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// B is saved with `b.log` (and optionally a log that is then deleted) and
+    /// one analysis; A is open with `a.log` and its own analysis.
+    async fn a_open_b_saved(ctx: &ServiceCtx, dir: &Path, b_log_goes_missing: bool) -> (PathBuf, PathBuf) {
+        let (a, b) = (dir.join("a.ltw"), dir.join("b.ltw"));
+        let mut b_ids = vec![open_log(ctx, dir, "b.log").await];
+        if b_log_goes_missing {
+            b_ids.push(open_log(ctx, dir, "gone.log").await);
+        }
+        crate::services::analyses::set_workspace(ctx, vec![analysis("of-b")]).unwrap();
+        save(ctx, SaveWorkspaceOptions { workspace_id: "b".to_string(), ..save_options(&b) }).unwrap();
+        for id in b_ids {
+            crate::services::sessions::close(ctx, &id).unwrap();
+        }
+        if b_log_goes_missing {
+            std::fs::remove_file(dir.join("gone.log")).unwrap();
+        }
+        open_log(ctx, dir, "a.log").await;
+        crate::services::analyses::set_workspace(ctx, vec![analysis("of-a")]).unwrap();
+        cache_as_open(ctx, "a", &a);
+        (a, b)
+    }
+
+    /// The defect: B's sessions and analyses joined A on screen, and A's next
+    /// autosave wrote the mixture over A's file.
+    #[tokio::test]
+    async fn an_agent_load_saves_the_open_workspace_and_moves_to_the_loaded_one() {
+        let (ui, sink, tmp) = test_ctx().build_recording();
+        let ctx = ui.with_caller(crate::services::Caller::agent("mcp"));
+        ui.state().mcp_open_allowlist.lock().unwrap().allowed_dirs.push(tmp.path().to_string_lossy().to_string());
+        let (a, b) = a_open_b_saved(&ctx, tmp.path(), false).await;
+
+        load_and_restore(&ctx, b.to_str().unwrap()).await.unwrap();
+
+        // A holds what was open in it, and only that.
+        assert_eq!(file_names(&a), ["a.log"]);
+        assert_eq!(ltw_v4::read_ltw(&a).unwrap().analyses[0].id, "of-a");
+        // What is open now is B, and a background flush would write to B.
+        let live = ctx.state().sessions.lock().unwrap().values().map(|s| s.file_path.clone().unwrap()).collect::<Vec<_>>();
+        assert_eq!(live.len(), 1);
+        assert!(live[0].ends_with("b.log"), "{live:?}");
+        let envelope = ctx.state().workspace_envelope.lock().unwrap().clone().unwrap();
+        assert_eq!(envelope.workspace_id, "b");
+        assert_eq!(Path::new(envelope.ltw_path.as_deref().unwrap()).file_name(), b.file_name());
+        assert_eq!(ctx.state().analyses.lock().unwrap()[0].id, "of-b");
+
+        let events = sink.events_named("workspace-agent-load");
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].payload["phase"], "started");
+        assert_eq!(events[1].payload["phase"], "finished");
+        assert_eq!(events[1].payload["workspaceId"], "b");
+    }
+
+    #[tokio::test]
+    async fn an_agent_load_of_an_unreadable_file_leaves_the_open_workspace_alone() {
+        let (ctx, sink, tmp) = test_ctx().build_recording();
+        a_open_b_saved(&ctx, tmp.path(), false).await;
+        let bad = tmp.path().join("bad.ltw");
+        std::fs::write(&bad, "not a workspace").unwrap();
+
+        load_and_restore(&ctx, bad.to_str().unwrap()).await.unwrap_err();
+
+        assert_eq!(ctx.state().sessions.lock().unwrap().len(), 1);
+        assert_eq!(ctx.state().workspace_envelope.lock().unwrap().as_ref().unwrap().workspace_id, "a");
+        assert!(!autosave::switch_suppression_active(ctx.state()));
+        assert!(sink.events_named("workspace-agent-load").is_empty());
+    }
+
+    /// Autosaving a partial restore into the file would delete the entries
+    /// that did not come back.
+    #[tokio::test]
+    async fn a_partial_agent_load_does_not_take_over_the_file() {
+        let (ctx, sink, tmp) = test_ctx().build_recording();
+        let (_a, b) = a_open_b_saved(&ctx, tmp.path(), true).await;
+
+        let out = load_and_restore(&ctx, b.to_str().unwrap()).await.unwrap();
+        assert_eq!(out.sessions.iter().filter(|s| s.error.is_some()).count(), 1);
+
+        let envelope = ctx.state().workspace_envelope.lock().unwrap().clone().unwrap();
+        assert_ne!(envelope.workspace_id, "b");
+        assert_eq!(envelope.ltw_path, None);
+        assert_eq!(file_names(&b), ["b.log", "gone.log"]);
+        let finished = &sink.events_named("workspace-agent-load")[1];
+        assert_eq!(finished.payload["workspaceId"], envelope.workspace_id.as_str());
+        assert!(finished.payload["warnings"][0].as_str().unwrap().contains("gone.log"));
+    }
+
+    /// A client that disconnects cancels the load. The desktop pauses autosave
+    /// on "started", so it must still hear that the load is over.
+    #[test]
+    fn a_cancelled_agent_load_still_announces_its_end() {
+        let (ctx, sink, _tmp) = test_ctx().build_recording();
+        drop(AgentLoadBracket::start(&ctx, "B"));
+        let events = sink.events_named("workspace-agent-load");
+        assert_eq!(events[1].payload["phase"], "finished");
+        assert!(events[1].payload["workspaceId"].is_null());
     }
 }

@@ -82,6 +82,11 @@ build). Build and test with the root scripts: `npm run dev`, `npm run build`, `n
    autosave writes that emptiness over the file. Bookmarks and processor meta are per-session and ride
    `restore_workspace_session`; the bookmarks store re-fetches on `workspace-restored`
    because they land after the session's first-focus fetch.
+12. **Only a workspace whose `.ltw` was read may be active.** Every save writes what is on
+   screen over the active workspace's file, so an entry whose file failed to load would be
+   overwritten. A switch or open reads the target before it tears anything down; a startup
+   read that fails moves the open logs into a fresh workspace; an agent's load, bracketed by
+   `workspace-agent-load`, suspends saving until the loaded workspace is adopted.
 
 ## Module map
 

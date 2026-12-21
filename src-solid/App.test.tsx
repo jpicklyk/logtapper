@@ -228,6 +228,7 @@ vi.mock('@bridge/events', () => ({
   onBookmarkUpdate: vi.fn(() => Promise.resolve(() => {})),
   onWatchMatch: vi.fn(() => Promise.resolve(() => {})),
   onWatchUpdate: vi.fn(() => Promise.resolve(() => {})),
+  onWorkspaceAgentLoad: vi.fn(() => Promise.resolve(() => {})),
   onWorkspaceListChanged: vi.fn(() => Promise.resolve(() => {})),
   onWorkspaceAutoSaved: vi.fn(() => Promise.resolve(() => {})),
   onWorkspaceRestored: vi.fn(() => Promise.resolve(() => {})),
