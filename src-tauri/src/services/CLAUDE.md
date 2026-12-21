@@ -153,9 +153,18 @@ indexer and the ADB reader task depend on landing on that runtime. Test doubles
   mechanism behind them — the decision belongs to `should_anonymize_for`). Never call these
   while holding `sessions` — collect the raw text, drop that lock, then redact (the
   `agent_raw_access`/`anonymizer_config`/`mcp_anonymizers` locks must never nest under
-  `sessions`). Known limitations: search and filters *match* on raw text (under `All`,
+  `sessions`). `set_anonymizer_config` empties `mcp_anonymizers`, so a new config applies to
+  open sessions at once. Known limitations: search and filters *match* on raw text (under `All`,
   searching for an email finds the line and shows `<EMAIL-1>`; searching for `<EMAIL-1>`
-  finds nothing); token numbering is per session per app run.
+  finds nothing); token numbering is per session, and restarts
+  with the app or a config change.
+- **`redact_values` / `redact_slices` / `redact_labels`** — the same choke point for text
+  that has left its line: processor vars, emission, tracker and correlator fields; regex
+  capture groups; chart labels. These are raw log text whenever the run was a `Ui` one, so
+  **every read that returns a stored result redacts its values too, not only its lines**.
+  Prefer `pipeline::redact_result_values`, which redacts the source lines first: a serial
+  number is only recognisable next to its label, and the value then reuses that token.
+  Render templates (insight messages, summaries) *after* redacting their values.
 - **`deny_agent_gate_mutation(ctx, what) -> Result<(), ServiceError>`** — an agent may
   never widen its own gate. Called first by `set_anonymizer_config`, `set_open_allowlist`,
   `set_agent_raw_access` (the sharpest case — it decides whether an agent sees PII at all,

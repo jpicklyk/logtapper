@@ -159,6 +159,23 @@ pub fn fixture_session_with_pii(id: &str, n: usize) -> AnalysisSession {
     )
 }
 
+/// A user-defined detector matching `regex`, as the anonymizer settings add one.
+pub fn custom_detector(regex: &str) -> crate::anonymizer::config::DetectorEntry {
+    crate::anonymizer::config::DetectorEntry {
+        id: "custom_test".to_string(),
+        label: "Custom".to_string(),
+        tier: "tier3".to_string(),
+        fp_hint: String::new(),
+        enabled: true,
+        patterns: vec![crate::anonymizer::config::PatternEntry {
+            label: "custom".to_string(),
+            regex: regex.to_string(),
+            builtin: false,
+            enabled: true,
+        }],
+    }
+}
+
 /// An in-memory session containing exactly `lines`.
 pub fn fixture_session_from(id: &str, lines: Vec<String>) -> AnalysisSession {
     let mut session = AnalysisSession::new(id.to_string());

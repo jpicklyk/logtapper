@@ -87,6 +87,10 @@ pub fn set_anonymizer_config(ctx: &ServiceCtx, config: AnonymizerConfig) -> Resu
         let mut stored = lock_svc(&ctx.state().anonymizer_config, "anonymizer_config")?;
         *stored = config;
     }
+    // Every cached session anonymizer was built from the old config. Drop them
+    // so the next read of an open session uses the new one; token numbering
+    // restarts with it.
+    lock_svc(&ctx.state().mcp_anonymizers, "mcp_anonymizers")?.clear();
 
     ctx.journal("settings.anonymizer", None, "updated the anonymizer configuration");
     Ok(())
@@ -357,6 +361,22 @@ mod tests {
         let activity = ctx.state().activity.list(None, None);
         assert_eq!(activity.len(), 1);
         assert_eq!(activity[0].action, "settings.anonymizer");
+    }
+
+    /// A session read before the change must not keep the old detectors.
+    #[test]
+    fn a_config_change_reaches_a_session_that_was_already_read() {
+        let (ui, _tmp) = test_ctx().with_pii_session("s1", 1).build();
+        let agent = ui.with_caller(crate::services::Caller::Agent { client: "mcp".into() });
+        let raw = "codename Falcon";
+        assert_eq!(crate::services::policy::redact_line(&agent, "s1", raw, 500), raw);
+
+        let mut cfg = AnonymizerConfig::with_defaults();
+        cfg.detectors.push(crate::services::testing::custom_detector("Falcon"));
+        set_anonymizer_config(&ui, cfg).unwrap();
+
+        let redacted = crate::services::policy::redact_line(&agent, "s1", raw, 500);
+        assert!(!redacted.contains("Falcon"), "{redacted}");
     }
 
     #[test]

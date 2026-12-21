@@ -37,6 +37,7 @@
 //! never direct indexing — so a stream source's eviction offset applies.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use regex::Regex;
@@ -51,7 +52,7 @@ use crate::services::lines::{
 };
 use crate::services::lines::redact_view_lines;
 use crate::services::wire::{SearchHit, SearchHits};
-use crate::services::{ServiceCtx, ServiceError, lock_svc};
+use crate::services::{ServiceCtx, ServiceError, lock_svc, policy};
 
 /// [`ServiceError::InvalidArg`] code for a pattern `regex` refused to compile.
 /// Distinct from the generic `INVALID_ARGUMENT` so an adapter can tell a bad
@@ -346,6 +347,9 @@ pub fn hits(ctx: &ServiceCtx, req: &SearchHitsRequest) -> Result<SearchHits, Ser
     let range_end = capped_range_end(range_start, requested_end, MCP_SCAN_LINE_CAP);
 
     let mut collected: Vec<SearchHit> = Vec::new();
+    // Per hit with capture groups: the raw line and each group's byte range,
+    // kept until the groups can be redacted in the context of their line.
+    let mut raw_captures: Vec<(usize, String, Vec<Range<usize>>)> = Vec::new();
     let mut total_matches: usize = 0;
     let mut skipped: usize = 0;
     let mut lines_scanned: usize = 0;
@@ -398,8 +402,8 @@ pub fn hits(ctx: &ServiceCtx, req: &SearchHitsRequest) -> Result<SearchHits, Ser
                 let captures = if req.with_captures {
                     match regex.captures(&raw) {
                         Some(caps) => (1..caps.len())
-                            .filter_map(|j| caps.get(j).map(|m| m.as_str().to_string()))
-                            .collect(),
+                            .filter_map(|j| caps.get(j).map(|m| m.range()))
+                            .collect::<Vec<_>>(),
                         None => continue,
                     }
                 } else {
@@ -436,11 +440,14 @@ pub fn hits(ctx: &ServiceCtx, req: &SearchHitsRequest) -> Result<SearchHits, Ser
                     .filter_map(|j| view_line(session, source, j, true))
                     .collect();
 
+                if !captures.is_empty() {
+                    raw_captures.push((collected.len(), raw.to_string(), captures));
+                }
                 collected.push(SearchHit {
                     line: indexed_view_line(session, source, i, raw.into_owned(), false),
                     context_before,
                     context_after,
-                    captures,
+                    captures: Vec::new(),
                 });
             }
         } // lock released
@@ -475,6 +482,13 @@ pub fn hits(ctx: &ServiceCtx, req: &SearchHitsRequest) -> Result<SearchHits, Ser
             .chain(context_after.iter_mut())
     });
     redact_view_lines(ctx, &req.session_id, ordered, req.max_line_chars, None);
+
+    // Capture groups are raw line text as well, chosen by the caller's regex.
+    // After the lines, so token numbering still follows the lines.
+    for (hit, raw, ranges) in raw_captures {
+        collected[hit].captures =
+            policy::redact_slices(ctx, &req.session_id, &raw, &ranges, req.max_line_chars);
+    }
 
     Ok(SearchHits {
         session_id: req.session_id.clone(),
@@ -1284,6 +1298,24 @@ mod tests {
                 assert_eq!(line.message, line.raw, "message must mirror redacted raw");
             }
         }
+    }
+
+    /// The caller picks the regex, so a capture group is as raw as the line —
+    /// including one that only covers part of an address.
+    #[test]
+    fn capture_groups_are_redacted_for_an_agent() {
+        let (ctx, _t) = test_ctx()
+            .agent("mcp")
+            .with_session_object(fixture_session_with_pii("p1", 3))
+            .build();
+
+        let out = hits(&ctx, &scan_req("p1", r"line (\d) contact (user\d)@(\S+) for")).unwrap();
+        assert_eq!(out.returned, 3);
+        assert_eq!(out.hits[1].captures, vec!["1", "<EMAIL-2>", "<EMAIL-2>"]);
+
+        let ui = ctx.with_caller(Caller::Ui);
+        let out = hits(&ui, &scan_req("p1", r"contact (\S+) for")).unwrap();
+        assert_eq!(out.hits[1].captures, vec!["user1@example.com"]);
     }
 
     #[test]

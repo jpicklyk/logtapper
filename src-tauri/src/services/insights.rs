@@ -19,6 +19,7 @@ use crate::processors::marketplace::{McpSchema, Severity, SignalType};
 use crate::processors::signals::{eval_parsed_condition, render_template};
 
 use super::error::ServiceError;
+use super::pipeline::redact_result_values;
 use super::{lock_svc, ServiceCtx};
 
 // ---------------------------------------------------------------------------
@@ -107,14 +108,38 @@ fn severity_rank(s: &Severity) -> u8 {
     }
 }
 
+/// A matched signal before redaction. Its message is rendered only once the
+/// values behind it have been redacted, so the text carries their tokens.
+struct PendingSignal {
+    signal: InsightSignal,
+    format: Option<String>,
+    values: HashMap<String, Value>,
+}
+
+impl PendingSignal {
+    /// Redact the values, then fill in the requested fields and the message.
+    fn finish(mut self, ctx: &ServiceCtx, session_id: &str) -> Result<InsightSignal, ServiceError> {
+        let lines: Vec<usize> = self.signal.line.into_iter().chain(self.signal.last_line).collect();
+        redact_result_values(ctx, session_id, &lines, self.values.values_mut())?;
+        self.signal.message = self.format.as_deref().map(|f| render_template(f, &self.values));
+        for (name, value) in &mut self.signal.fields {
+            if let Some(redacted) = self.values.get(name) {
+                *value = redacted.clone();
+            }
+        }
+        Ok(self.signal)
+    }
+}
+
 /// Snapshot of one processor's evaluated signals, computed while holding the
 /// `pipeline_results` lock (pure CPU, no I/O) — see `digest`'s inner block.
 struct ProcSnap {
     id: String,
     name: String,
     total_emissions: usize,
-    summary: Option<String>,
-    all_signals: Vec<InsightSignal>,
+    /// Template and the vars it renders from, not yet redacted.
+    summary: Option<(String, HashMap<String, Value>)>,
+    all_signals: Vec<PendingSignal>,
     signal_counts: HashMap<String, usize>,
     has_mcp_schema: bool,
 }
@@ -182,7 +207,7 @@ pub fn digest(
                             .filter_map(|k| rr.vars.get(k).map(|v| (k.clone(), v.clone())))
                             .collect()
                     };
-                    Some(render_template(&mcp_summary.template, &vars_map))
+                    Some((mcp_summary.template.clone(), vars_map))
                 } else {
                     None
                 };
@@ -191,7 +216,7 @@ pub fn digest(
                 // stripped of the rank — avoids re-parsing severity back out
                 // of a rendered string the way the original bridge json!-based
                 // implementation had to.
-                let mut ranked_signals: Vec<(u8, InsightSignal)> = Vec::new();
+                let mut ranked_signals: Vec<(u8, PendingSignal)> = Vec::new();
                 let mut signal_counts: HashMap<String, usize> = HashMap::new();
 
                 if let Some(rr) = rr {
@@ -208,18 +233,21 @@ pub fn digest(
                                     .iter()
                                     .filter_map(|f| rr.vars.get(f).map(|v| (f.clone(), v.clone())))
                                     .collect();
-                                let message = sig_def.format.as_deref().map(|fmt| render_template(fmt, &rr.vars));
                                 ranked_signals.push((
                                     severity_rank(&sig_def.severity),
-                                    InsightSignal {
-                                        name: sig_def.name.clone(),
-                                        severity: severity_str(&sig_def.severity).to_string(),
-                                        line: first_line,
-                                        last_line,
-                                        is_aggregate: true,
-                                        timestamp: None,
-                                        message,
-                                        fields: requested_fields,
+                                    PendingSignal {
+                                        signal: InsightSignal {
+                                            name: sig_def.name.clone(),
+                                            severity: severity_str(&sig_def.severity).to_string(),
+                                            line: first_line,
+                                            last_line,
+                                            is_aggregate: true,
+                                            timestamp: None,
+                                            message: None,
+                                            fields: requested_fields,
+                                        },
+                                        format: sig_def.format.clone(),
+                                        values: rr.vars.clone(),
                                     },
                                 ));
                             }
@@ -234,18 +262,21 @@ pub fn digest(
                                         .iter()
                                         .filter_map(|f| emission_fields.get(f).map(|v| (f.clone(), v.clone())))
                                         .collect();
-                                    let message = sig_def.format.as_deref().map(|fmt| render_template(fmt, &emission_fields));
                                     ranked_signals.push((
                                         severity_rank(&sig_def.severity),
-                                        InsightSignal {
-                                            name: sig_def.name.clone(),
-                                            severity: severity_str(&sig_def.severity).to_string(),
-                                            line: Some(emission.line_num),
-                                            last_line: None,
-                                            is_aggregate: false,
-                                            timestamp: None,
-                                            message,
-                                            fields: requested_fields,
+                                        PendingSignal {
+                                            signal: InsightSignal {
+                                                name: sig_def.name.clone(),
+                                                severity: severity_str(&sig_def.severity).to_string(),
+                                                line: Some(emission.line_num),
+                                                last_line: None,
+                                                is_aggregate: false,
+                                                timestamp: None,
+                                                message: None,
+                                                fields: requested_fields,
+                                            },
+                                            format: sig_def.format.clone(),
+                                            values: emission_fields,
                                         },
                                     ));
                                 }
@@ -257,7 +288,7 @@ pub fn digest(
                 // Stable sort by severity (critical first) — ties keep their
                 // original evaluation order, matching the original `sort_by`.
                 ranked_signals.sort_by_key(|(rank, _)| *rank);
-                let all_signals: Vec<InsightSignal> = ranked_signals.into_iter().map(|(_, s)| s).collect();
+                let all_signals: Vec<PendingSignal> = ranked_signals.into_iter().map(|(_, s)| s).collect();
 
                 ProcSnap {
                     id,
@@ -290,11 +321,24 @@ pub fn digest(
         let truncated = snap.all_signals.len() > max_signals;
         snap.all_signals.truncate(max_signals);
 
+        let signals = snap
+            .all_signals
+            .into_iter()
+            .map(|p| p.finish(ctx, session_id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let summary = match snap.summary {
+            Some((template, mut vars)) => {
+                redact_result_values(ctx, session_id, &[], vars.values_mut())?;
+                Some(render_template(&template, &vars))
+            }
+            None => None,
+        };
+
         processors.push(ProcessorInsight {
             processor_id: snap.id,
             processor_name: snap.name,
-            summary: snap.summary,
-            signals: snap.all_signals,
+            summary,
+            signals,
             signal_counts: snap.signal_counts,
             total_emissions: snap.total_emissions,
             truncated,
@@ -546,5 +590,36 @@ mod tests {
         let insights = digest(&ctx, "no-such-session", 20, None).expect("digest");
         assert_eq!(insights.processors.len(), 1);
         assert_eq!(insights.processors[0].total_emissions, 0);
+    }
+
+    #[test]
+    fn digest_redacts_fields_messages_and_summary_for_an_agent_only() {
+        let (ui, _tmp) = test_ctx().with_pii_session("s1", 5).build();
+        let mut per_event = signal("login", Severity::Info, "", SignalType::Emission, Some("login by {{who}}"));
+        per_event.fields = vec!["who".to_string()];
+        let mcp = McpSchema {
+            summary: Some(McpSummary {
+                template: "last {{who}}".to_string(),
+                include_vars: vec!["who".to_string()],
+            }),
+            signals: vec![per_event],
+        };
+        install_processor(&ui, "logins", "Logins", Some(mcp));
+        let mut result = RunResult::default();
+        result.vars.insert("who".to_string(), json!("user1@example.com"));
+        result.emissions.push(Emission {
+            line_num: 1,
+            fields: vec![("who".to_string(), json!("user1@example.com"))],
+        });
+        seed_result(&ui, "s1", "logins", result);
+
+        let agent = ui.with_caller(crate::services::Caller::Agent { client: "mcp".into() });
+        let p = &digest(&agent, "s1", 20, None).unwrap().processors[0];
+        assert_eq!(p.summary.as_deref(), Some("last <EMAIL-1>"));
+        assert_eq!(p.signals[0].message.as_deref(), Some("login by <EMAIL-1>"));
+        assert!(!format!("{:?}", p.signals[0].fields).contains("@example.com"));
+
+        let p = &digest(&ui, "s1", 20, None).unwrap().processors[0];
+        assert_eq!(p.signals[0].message.as_deref(), Some("login by user1@example.com"));
     }
 }

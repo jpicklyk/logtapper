@@ -40,11 +40,11 @@ impl LogAnonymizer {
         }
     }
 
-    /// Restore default detectors with pre-seeded mappings from a previous session.
-    pub fn with_saved_mappings(mappings: PiiMappings) -> Self {
+    /// [`Self::from_config`], continuing the token numbering of an earlier run.
+    pub fn from_config_with_mappings(config: &AnonymizerConfig, mappings: PiiMappings) -> Self {
         Self {
-            detectors: default_detectors(),
             mappings,
+            ..Self::from_config(config)
         }
     }
 
@@ -95,43 +95,10 @@ impl LogAnonymizer {
     /// Matches are deduplicated and sorted longest-first to prevent partial
     /// replacements when patterns overlap.
     pub fn anonymize(&self, text: &str) -> (String, Vec<ReplacedSpan>) {
-        if self.detectors.is_empty() {
+        let used = self.select_matches(text);
+        if used.is_empty() {
             return (text.to_string(), Vec::new());
         }
-
-        // Collect all matches
-        let mut all_matches: Vec<PiiMatch> = Vec::new();
-        for det in &self.detectors {
-            if !det.quick_screen(text) {
-                continue;
-            }
-            all_matches.extend(det.find_all(text));
-        }
-
-        if all_matches.is_empty() {
-            return (text.to_string(), Vec::new());
-        }
-
-        // Sort longest-first, tie-break by start position
-        all_matches.sort_by(|a, b| {
-            let len_a = a.range.end - a.range.start;
-            let len_b = b.range.end - b.range.start;
-            len_b.cmp(&len_a).then(a.range.start.cmp(&b.range.start))
-        });
-
-        // Greedy non-overlapping selection
-        let mut used: Vec<PiiMatch> = Vec::new();
-        'outer: for m in all_matches {
-            for u in &used {
-                if m.range.start < u.range.end && m.range.end > u.range.start {
-                    continue 'outer; // overlaps
-                }
-            }
-            used.push(m);
-        }
-
-        // Sort by start position for left-to-right replacement
-        used.sort_by_key(|m| m.range.start);
 
         // Build the replacement string and collect span info
         let mut result = String::with_capacity(text.len());
@@ -156,6 +123,100 @@ impl LogAnonymizer {
         }
 
         (result, replaced_spans)
+    }
+
+    /// The part of `text` in `range`, anonymized with the whole of `text` as
+    /// context. A PII value that only partly falls inside `range` is replaced
+    /// by its whole token, so slicing a value into pieces never reveals them.
+    pub fn anonymize_slice(&self, text: &str, range: std::ops::Range<usize>) -> String {
+        let mut result = String::with_capacity(range.len());
+        let mut cursor = range.start;
+        for m in self.select_matches(text) {
+            if m.range.end <= range.start || m.range.start >= range.end {
+                continue;
+            }
+            if m.range.start > cursor {
+                result.push_str(&text[cursor..m.range.start]);
+            }
+            result.push_str(&self.mappings.token_for(&m.raw_value, m.category));
+            cursor = m.range.end;
+        }
+        if cursor < range.end {
+            result.push_str(&text[cursor..range.end]);
+        }
+        result
+    }
+
+    /// Non-overlapping PII matches in `text`, longest preferred, in text order.
+    fn select_matches(&self, text: &str) -> Vec<PiiMatch> {
+        // Collect all matches
+        let mut all_matches: Vec<PiiMatch> = Vec::new();
+        for det in &self.detectors {
+            if !det.quick_screen(text) {
+                continue;
+            }
+            all_matches.extend(det.find_all(text));
+        }
+
+        // Sort longest-first, tie-break by start position
+        all_matches.sort_by(|a, b| {
+            let len_a = a.range.end - a.range.start;
+            let len_b = b.range.end - b.range.start;
+            len_b.cmp(&len_a).then(a.range.start.cmp(&b.range.start))
+        });
+
+        // Greedy non-overlapping selection
+        let mut used: Vec<PiiMatch> = Vec::new();
+        'outer: for m in all_matches {
+            for u in &used {
+                if m.range.start < u.range.end && m.range.end > u.range.start {
+                    continue 'outer; // overlaps
+                }
+            }
+            used.push(m);
+        }
+
+        // Sort by start position for left-to-right replacement
+        used.sort_by_key(|m| m.range.start);
+        used
+    }
+
+    /// Anonymize every string inside a structured value (a processor's var,
+    /// emission field or tracker field), including nested map keys.
+    ///
+    /// A value cut out of its line has lost the context some detectors need
+    /// (`serial: R5CT…` is recognised, a bare `R5CT…` is not), so a string or
+    /// integer that *is* an already-tokenized value takes that token first.
+    pub fn anonymize_value(&self, value: &mut serde_json::Value) {
+        use serde_json::Value;
+        match value {
+            Value::String(s) => *s = self.anonymize_known(s),
+            // e.g. an IMEI extracted with `cast: int`.
+            Value::Number(n) => {
+                if let Some(token) = self.mappings.existing_token(&n.to_string()) {
+                    *value = Value::String(token);
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| self.anonymize_value(v)),
+            Value::Object(map) => {
+                *map = std::mem::take(map)
+                    .into_iter()
+                    .map(|(k, mut v)| {
+                        self.anonymize_value(&mut v);
+                        (self.anonymize_known(&k), v)
+                    })
+                    .collect();
+            }
+            Value::Null | Value::Bool(_) => {}
+        }
+    }
+
+    /// The existing token for `text` when it is a known PII value as a whole,
+    /// otherwise [`Self::anonymize`].
+    pub fn anonymize_known(&self, text: &str) -> String {
+        self.mappings
+            .existing_token(text)
+            .unwrap_or_else(|| self.anonymize(text).0)
     }
 }
 
@@ -440,5 +501,35 @@ mod tests {
             "dash-separated MAC not replaced: {out}"
         );
         assert_eq!(spans.len(), 1);
+    }
+
+    #[test]
+    fn a_slice_through_a_pii_value_yields_its_token_not_the_fragment() {
+        let anon = LogAnonymizer::new();
+        let text = "login user=alice@example.com ok";
+        let start = text.find("alice").unwrap();
+
+        let fragment = anon.anonymize_slice(text, start..start + "alice".len());
+        assert_eq!(fragment, "<EMAIL-1>");
+        // Text outside the value is untouched, and so are its boundaries.
+        assert_eq!(anon.anonymize_slice(text, 0..start), "login user=");
+    }
+
+    #[test]
+    fn a_value_cut_from_its_line_keeps_the_token_the_line_gave_it() {
+        let anon = LogAnonymizer::new();
+        let (line, _) = anon.anonymize("imei: 490154203237518");
+        let token = line.trim_start_matches("imei: ").to_string();
+        assert_ne!(token, "490154203237518", "fixture must contain a detected IMEI");
+
+        let mut value = serde_json::json!({
+            "n": 490_154_203_237_518_u64,
+            "list": ["490154203237518", 7],
+            "bob@example.com": true,
+        });
+        anon.anonymize_value(&mut value);
+        assert_eq!(value["n"], serde_json::json!(token));
+        assert_eq!(value["list"], serde_json::json!([token, 7]));
+        assert!(!value.to_string().contains("bob@example.com"), "{value}");
     }
 }

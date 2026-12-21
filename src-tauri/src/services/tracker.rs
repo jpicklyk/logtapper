@@ -16,6 +16,7 @@ use crate::processors::state_tracker::schema::{StateTrackerDef, TrackerMode};
 use crate::processors::state_tracker::types::{StateSnapshot, StateTransition};
 
 use super::error::ServiceError;
+use super::pipeline::{change_values_mut, last_change_lines, redact_result_values};
 use super::wire::Page;
 use super::{lock_svc, ServiceCtx};
 
@@ -141,12 +142,18 @@ pub fn state_at(
         line_num
     };
 
-    Ok(replay(
+    let reached = resolved
+        .transitions
+        .partition_point(|t| t.line_num <= effective_line);
+    let source_lines = last_change_lines(&resolved.transitions[..reached]);
+    let mut snapshot = replay(
         &resolved.transitions,
         &tracker_def,
         effective_line,
         resolved.source_sections,
-    ))
+    );
+    redact_result_values(ctx, session_id, &source_lines, snapshot.fields.values_mut())?;
+    Ok(snapshot)
 }
 
 /// Page through `tracker_id`'s raw transitions (chronological, as recorded),
@@ -165,12 +172,14 @@ pub fn transitions(
 ) -> Result<Page<StateTransition>, ServiceError> {
     let resolved = resolve_tracker(ctx.state(), session_id, tracker_id)?;
     let total = resolved.transitions.len();
-    let items: Vec<StateTransition> = resolved
+    let mut items: Vec<StateTransition> = resolved
         .transitions
         .into_iter()
         .skip(offset)
         .take(limit)
         .collect();
+    let source_lines: Vec<usize> = items.iter().map(|t| t.line_num).collect();
+    redact_result_values(ctx, session_id, &source_lines, change_values_mut(&mut items))?;
     Ok(Page::window(items, offset, limit, total))
 }
 
@@ -287,6 +296,14 @@ pub fn recent_events(
 
     all.sort_by_key(|t| std::cmp::Reverse(t.transition.line_num));
     all.truncate(limit);
+
+    let source_lines: Vec<usize> = all.iter().map(|e| e.transition.line_num).collect();
+    redact_result_values(
+        ctx,
+        session_id,
+        &source_lines,
+        change_values_mut(all.iter_mut().map(|e| &mut e.transition)),
+    )?;
     Ok(all)
 }
 
@@ -659,5 +676,36 @@ mod tests {
         let (ctx, _tmp) = test_ctx().build();
         let events = recent_events(&ctx, "no-such-session", 50).expect("recent_events");
         assert!(events.is_empty());
+    }
+
+    // ── redaction ───────────────────────────────────────────────────────────
+
+    #[test]
+    fn tracker_reads_redact_field_values_for_an_agent_only() {
+        let (ui, _tmp) = test_ctx().with_pii_session("s1", 5).build();
+        install_tracker(&ui, "wifi-state", TrackerMode::TimeSeries, false);
+        seed_pipeline_result(
+            &ui,
+            "s1",
+            "wifi-state",
+            vec![transition(1, "ssid", json!("user1@example.com"))],
+            vec![],
+            TrackerMode::TimeSeries,
+        );
+        let reads = |ctx: &ServiceCtx| {
+            [
+                serde_json::to_string(&state_at(ctx, "s1", "wifi-state", 3).unwrap()).unwrap(),
+                serde_json::to_string(&transitions(ctx, "s1", "wifi-state", 0, 50).unwrap()).unwrap(),
+                recent_events(ctx, "s1", 10).unwrap().iter().map(|e| format!("{:?}", e.transition)).collect(),
+            ]
+        };
+
+        let agent = ui.with_caller(crate::services::Caller::Agent { client: "mcp".into() });
+        for out in reads(&agent) {
+            assert!(!out.contains("@example.com") && out.contains("<EMAIL-1>"), "{out}");
+        }
+        for out in reads(&ui) {
+            assert!(out.contains("user1@example.com"), "{out}");
+        }
     }
 }

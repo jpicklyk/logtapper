@@ -7,11 +7,16 @@
 //! read `AppState::correlator_results` directly with its own hand-rolled
 //! pagination/grouping.
 
+use std::sync::Arc;
+
+use serde_json::Value;
+
 use crate::processors::correlator::engine::{CorrelationEvent, CorrelatorResult};
 
 use super::error::ServiceError;
 use super::wire::Page;
-use super::{lock_svc, ServiceCtx};
+use super::pipeline::redact_result_values;
+use super::{lock_svc, policy, ServiceCtx};
 
 /// One correlator's paged events, alongside its author-supplied guidance.
 ///
@@ -35,6 +40,65 @@ pub struct CorrelatorGroup {
 /// empty list rather than an error, matching both callers' long-standing
 /// behavior of treating "nothing to report" as a normal, empty result.
 pub fn events(
+    ctx: &ServiceCtx,
+    session_id: &str,
+    correlator_id: Option<&str>,
+    offset: usize,
+    limit: usize,
+) -> Result<Vec<CorrelatorGroup>, ServiceError> {
+    let mut groups = stored_groups(ctx, session_id, correlator_id, offset, limit)?;
+
+    if policy::should_anonymize(ctx, session_id) {
+        for event in groups.iter_mut().flat_map(|g| &mut g.page.items) {
+            redact_event(ctx, session_id, event)?;
+        }
+    }
+    Ok(groups)
+}
+
+/// Redact every piece of log text one event carries.
+fn redact_event(
+    ctx: &ServiceCtx,
+    session_id: &str,
+    event: &mut CorrelationEvent,
+) -> Result<(), ServiceError> {
+    let mut texts = vec![std::mem::take(&mut event.trigger_raw_line)];
+    let mut lines = vec![event.trigger_line_num];
+    for record in event.matched_sources.values_mut().flatten() {
+        // Shared with the stored results (and other events): copy before writing.
+        let record = Arc::make_mut(record);
+        texts.push(std::mem::take(&mut record.raw_line));
+        lines.push(record.line_num);
+    }
+    policy::redact_lines(ctx, session_id, &mut texts, usize::MAX);
+
+    let mut message = Value::String(std::mem::take(&mut event.message));
+    redact_result_values(
+        ctx,
+        session_id,
+        &lines,
+        event
+            .matched_sources
+            .values_mut()
+            .flatten()
+            .flat_map(|r| Arc::make_mut(r).fields.values_mut())
+            .chain(event.trigger_fields.values_mut())
+            .chain([&mut message]),
+    )?;
+    if let Value::String(s) = message {
+        event.message = s;
+    }
+
+    let mut texts = texts.into_iter();
+    event.trigger_raw_line = texts.next().unwrap_or_default();
+    for (record, text) in event.matched_sources.values_mut().flatten().zip(texts) {
+        Arc::make_mut(record).raw_line = text;
+    }
+    Ok(())
+}
+
+/// Clone the requested window out of `correlator_results`, unredacted.
+fn stored_groups(
     ctx: &ServiceCtx,
     session_id: &str,
     correlator_id: Option<&str>,
@@ -176,5 +240,26 @@ mod tests {
         let result = full_result(&ctx, "s1", "no-such-correlator").expect("full_result");
         assert!(result.guidance.is_none());
         assert!(result.events.is_empty());
+    }
+
+    #[test]
+    fn events_redact_every_text_field_for_an_agent_only() {
+        let (ui, _tmp) = test_ctx().with_pii_session("s1", 5).build();
+        let mail = "user1@example.com";
+        let mut e = event(1);
+        e.trigger_raw_line = format!("contact {mail}");
+        e.message = format!("{mail} disconnected");
+        e.trigger_fields.insert("who".to_string(), serde_json::json!(mail));
+        seed(&ui, "s1", "c", None, vec![e]);
+
+        let agent = ui.with_caller(crate::services::Caller::Agent { client: "mcp".into() });
+        for (ctx, raw_expected) in [(&agent, false), (&ui, true)] {
+            for out in [
+                format!("{:?}", events(ctx, "s1", None, 0, 50).unwrap()[0].page.items),
+                format!("{:?}", full_result(ctx, "s1", "c").unwrap().events),
+            ] {
+                assert_eq!(out.contains(mail), raw_expected, "{out}");
+            }
+        }
     }
 }

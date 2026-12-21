@@ -97,6 +97,15 @@ impl PiiMappings {
         token
     }
 
+    /// The token already assigned to `raw`, if any. Never assigns one.
+    pub fn existing_token(&self, raw: &str) -> Option<String> {
+        self.forward
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(raw)
+            .cloned()
+    }
+
     /// Look up the original value for a token (reversible mode only).
     pub fn reveal(&self, token: &str) -> Option<String> {
         self.reverse
