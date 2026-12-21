@@ -28,7 +28,7 @@ Raw lines ─► Pre-filter (tag union, Aho-Corasick, RegexSet) ─► skip unne
     │   2c: Correlators — cross-source event matching
 ```
 
-**Pre-filter:** `quick_extract_tag()` + Aho-Corasick/RegexSet check whether any Layer 2 processor could match. `collect_prefilter_info()` builds the descriptor from reporter, tracker, and correlator defs only — transformers are excluded by its signature, deliberately. An unfiltered processor sets `has_tag_unfiltered` or `has_content_unfiltered`, which switches off the matching pre-filter stage for the whole run. Transformers are nonetheless subject to declared `source_types` enforcement; see the root `CLAUDE.md` for why that distinction is safety-critical.
+**Pre-filter:** `quick_extract_tag()` + Aho-Corasick/RegexSet check whether any Layer 2 processor could match. It may only ever pass too much, never drop a line a processor's own filter accepts; tag regexes are unanchored, so they are matched whole rather than reduced to a literal prefix. `collect_prefilter_info()` builds the descriptor from reporter, tracker, and correlator defs only — transformers are excluded by its signature, deliberately. An unfiltered processor sets `has_tag_unfiltered` or `has_content_unfiltered`, which switches off the matching pre-filter stage for the whole run. Transformers are nonetheless subject to declared `source_types` enforcement; see the root `CLAUDE.md` for why that distinction is safety-critical.
 
 **Parser dispatch:** `parser_for(&source_type)` selects the correct parser (Logcat, Kernel, Bugreport) based on the session's detected source type.
 
