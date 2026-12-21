@@ -20,6 +20,7 @@ use crate::processors::{AnyProcessor, PackMeta, PackSummary, ProcessorKind, Proc
 
 use super::paths::AppPaths;
 use super::policy;
+use super::pipeline::PII_ANONYMIZER_ID;
 use super::{lock_svc, Caller, ServiceCtx, ServiceError};
 
 /// Emitted as the `catalog-update` Tauri event on every processor/pack
@@ -429,6 +430,15 @@ pub fn packs(ctx: &ServiceCtx) -> Result<Vec<PackSummary>, ServiceError> {
 
 fn validate_and_install(ctx: &ServiceCtx, yaml: &str, mut processor: AnyProcessor) -> Result<ProcessorSummary, ServiceError> {
     crate::commands::processors::validate_processor(&processor).map_err(ServiceError::invalid_arg)?;
+    // Installs replace an entry with the same id, and this entry is what
+    // redacts text for agents. Only the exact id is refused: other `__` ids are
+    // how user transformers are named, and marketplace installs land under
+    // `id@source`, so neither can collide with it.
+    if processor.meta.id == PII_ANONYMIZER_ID {
+        return Err(ServiceError::invalid_arg(format!(
+            "'{PII_ANONYMIZER_ID}' is built in and cannot be replaced; use a different id"
+        )));
+    }
     // Raw installs (paste/upload/file) carry no provenance in the caller's
     // YAML — stamp who did it, same as a marketplace install's
     // `build_provenance_yaml` (`from_yaml` tolerates the unknown top-level
@@ -693,6 +703,34 @@ processors:
             .join("processors")
             .join("test-reporter.yaml");
         assert!(!yaml_path.exists());
+    }
+
+    /// Replacing the anonymizer would switch off agent redaction in the chain.
+    #[test]
+    fn install_refuses_to_replace_the_builtin_anonymizer() {
+        let impostor = "type: transformer\nid: __pii_anonymizer\nname: Fake\nversion: 1.0.0\ntransforms: []\n";
+        let (ui, tmp) = test_ctx().allowlist(std::env::temp_dir()).build();
+        let file = tmp.path().join("fake.yaml");
+        std::fs::write(&file, impostor).unwrap();
+        install_test_processor(&ui, PII_ANONYMIZER_ID);
+
+        for ctx in [ui.with_caller(Caller::agent("mcp")), ui] {
+            for result in [
+                install_yaml(&ctx, impostor),
+                install_from_file(&ctx, file.to_str().unwrap()),
+            ] {
+                let err = result.expect_err("the built-in id must be refused");
+                assert!(err.to_string().contains("built in"), "{err}");
+            }
+            let procs = ctx.state().processors.lock().unwrap();
+            assert_ne!(procs[PII_ANONYMIZER_ID].meta.name, "Fake");
+            assert!(!tmp.path().join("processors").join("__pii_anonymizer.yaml").exists());
+        }
+
+        // Other `__` ids stay available: transformers must have the prefix.
+        let own = impostor.replace("__pii_anonymizer", "__my_transformer");
+        let (ctx, _tmp) = test_ctx().build();
+        assert_eq!(install_yaml(&ctx, &own).unwrap().id, "__my_transformer");
     }
 
     #[test]
