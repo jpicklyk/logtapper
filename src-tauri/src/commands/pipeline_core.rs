@@ -239,6 +239,7 @@ impl<'a> PipelineCore<'a> {
         defs: &'a PartitionedDefs,
         pipeline_ctx: PipelineContext,
         mut state: ContinuousStates,
+        anonymizer_config: &AnonymizerConfig,
     ) -> Self {
         let prefilter = PreFilter::build(
             &defs.reporter_defs,
@@ -255,7 +256,7 @@ impl<'a> PipelineCore<'a> {
                     .transformer_states
                     .remove(id)
                     .unwrap_or_default();
-                (id.clone(), TransformerRun::new_seeded(def.as_ref(), cont))
+                (id.clone(), TransformerRun::new_seeded(def.as_ref(), cont, anonymizer_config))
             })
             .collect();
 
@@ -1349,7 +1350,7 @@ pipeline:
             sections: Arc::from([]),
         };
 
-        let mut core = PipelineCore::from_continuous_state(&defs, pipeline_ctx, continuous);
+        let mut core = PipelineCore::from_continuous_state(&defs, pipeline_ctx, continuous, &AnonymizerConfig::with_defaults());
 
         // Feed a line that matches "Health Update" transition (tag=PowerUI, BATTERY_HEALTH_CHECK)
         let line = make_line(1, "PowerUI", "BATTERY_HEALTH_CHECK extraHealth=2 mBatteryMiscEvent=65536");
@@ -1389,7 +1390,7 @@ pipeline:
             sections: Arc::from([]),
         };
 
-        let mut core = PipelineCore::from_continuous_state(&defs, pipeline_ctx, continuous);
+        let mut core = PipelineCore::from_continuous_state(&defs, pipeline_ctx, continuous, &AnonymizerConfig::with_defaults());
 
         // Feed a matching line — but no tracker is registered to capture it
         let line = make_line(1, "PowerUI", "BATTERY_HEALTH_CHECK extraHealth=2 mBatteryMiscEvent=65536");
@@ -1440,7 +1441,7 @@ pipeline:
             correlator_states: HashMap::new(),
         };
 
-        let mut core1 = PipelineCore::from_continuous_state(&defs, pipeline_ctx.clone(), cont1);
+        let mut core1 = PipelineCore::from_continuous_state(&defs, pipeline_ctx.clone(), cont1, &AnonymizerConfig::with_defaults());
         let line1 = make_line(1, "PowerUI", "BATTERY_HEALTH_CHECK extraHealth=2 mBatteryMiscEvent=65536");
         core1.run_layer2_parallel(&[line1], &HashMap::new());
         let state_after_batch1 = core1.into_continuous_state(2);
@@ -1453,7 +1454,7 @@ pipeline:
             correlator_states: HashMap::new(),
         };
 
-        let mut core2 = PipelineCore::from_continuous_state(&defs, pipeline_ctx, cont2);
+        let mut core2 = PipelineCore::from_continuous_state(&defs, pipeline_ctx, cont2, &AnonymizerConfig::with_defaults());
         let line2 = make_line(2, "AODBatteryManager", "saveBatteryData : AOD BatteryData [mBatteryLevel=54, mBatteryProtectMode=true, mBatteryChargerType=NORMAL, mBatterySwellingMode=NONE]");
         core2.run_layer2_parallel(&[line2], &HashMap::new());
         let final_state = core2.into_continuous_state(3);

@@ -8,15 +8,11 @@
 //! journaled (reads are never journaled — see `ServiceCtx::journal`'s doc
 //! comment).
 //!
-//! **No `policy::redact_line` call here, deliberately.** [`ChartData`] and
-//! [`TimelineSeriesData`] carry only numeric `x`/`y` positions, the processor's
-//! own axis/series labels (from its YAML `output.charts` spec), and line
-//! *numbers* (`TimelinePoint::line_num`) — never a raw log line's text. Traced
-//! through `charts::builder::build_charts`/`build_chart` end to end: they read
-//! `Emission::fields` (structured values a reporter's `extract` stage chose to
-//! pull out) and a `ChartSpec`, nothing else. There is therefore no raw-text
-//! surface for an `Agent` caller to leak here, unlike `services::lines`/
-//! `services::search`/`services::pipeline`'s matched-line text.
+//! **Chart labels are redacted.** A chart grouped by an emission field uses the
+//! field's *values* as series and point labels, and those are cut from log text
+//! (an address, an SSID). [`chart_data`] passes them through
+//! `policy::redact_labels`. [`TimelineSeriesData`] carries only numbers, line
+//! numbers and labels from the processor's own YAML.
 //!
 //! **No `services::tracker` reuse either**, despite this package's task
 //! prompt suggesting it: `build_charts`/`build_chart` only ever look at a
@@ -33,7 +29,7 @@ use crate::processors::schema::PipelineStage;
 use serde::Serialize;
 use ts_rs::TS;
 
-use super::{lock_svc, ServiceCtx, ServiceError};
+use super::{lock_svc, policy, ServiceCtx, ServiceError};
 
 // ---------------------------------------------------------------------------
 // get_chart_data
@@ -77,7 +73,13 @@ pub fn chart_data(
     let Some(reporter) = def.as_reporter() else {
         return Ok(vec![]);
     };
-    Ok(build_charts(reporter, &emissions, &vars))
+    let mut charts = build_charts(reporter, &emissions, &vars);
+    let labels = charts
+        .iter_mut()
+        .flat_map(|c| &mut c.series)
+        .flat_map(|s| std::iter::once(&mut s.label).chain(s.points.iter_mut().filter_map(|p| p.label.as_mut())));
+    policy::redact_labels(ctx, session_id, labels);
+    Ok(charts)
 }
 
 // ---------------------------------------------------------------------------
@@ -409,5 +411,24 @@ version: 1.0.0
         let (ctx, _tmp) = test_ctx().build();
         let series = timeline_data(&ctx, "s1", &["does-not-exist".to_string()]).unwrap();
         assert!(series.is_empty());
+    }
+
+    #[test]
+    fn chart_labels_taken_from_log_text_are_redacted_for_an_agent_only() {
+        let (ui, _tmp) = test_ctx().build();
+        install(&ui, "rep-1", BAR_REPORTER_YAML);
+        seed_emissions(
+            &ui,
+            "s1",
+            "rep-1",
+            vec![Emission { line_num: 0, fields: vec![("category".to_string(), json!("a@example.com"))] }],
+        );
+        let label = |ctx: &ServiceCtx| {
+            chart_data(ctx, "s1", "rep-1").unwrap()[0].series[0].points[0].label.clone()
+        };
+
+        let agent = ui.with_caller(crate::services::Caller::Agent { client: "mcp".into() });
+        assert_eq!(label(&agent).as_deref(), Some("<EMAIL-1>"));
+        assert_eq!(label(&ui).as_deref(), Some("a@example.com"));
     }
 }

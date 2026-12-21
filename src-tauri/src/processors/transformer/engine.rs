@@ -51,19 +51,24 @@ impl TransformerRun {
         }
     }
 
-    pub fn new_seeded(def: &TransformerDef, saved: ContinuousTransformerState) -> Self {
+    /// Resume from a saved streaming state. Takes the anonymizer config for the
+    /// same reason as [`Self::new_with_anonymizer_config`]: a live capture must
+    /// honour custom patterns and disabled detectors too.
+    pub fn new_seeded(
+        def: &TransformerDef,
+        saved: ContinuousTransformerState,
+        config: &AnonymizerConfig,
+    ) -> Self {
         let is_pii = def
             .builtin
             .as_ref()
             .is_some_and(|b| matches!(b, BuiltinTransformer::PiiAnonymizer));
 
         let pii_transformer = if is_pii {
-            Some(match saved.pii_mappings {
-                Some(mappings) if !mappings.is_empty() => {
-                    PiiTransformer::from_mappings(mappings)
-                }
-                _ => PiiTransformer::new(),
-            })
+            Some(PiiTransformer::from_config_with_mappings(
+                config,
+                saved.pii_mappings.unwrap_or_default(),
+            ))
         } else {
             None
         };
@@ -293,7 +298,7 @@ mod tests {
     fn test_new_seeded_produces_valid_run() {
         let def = TransformerDef { filter: None, transforms: vec![], builtin: None };
         let saved = ContinuousTransformerState { last_processed_line: 100, pii_mappings: None };
-        let mut run = TransformerRun::new_seeded(&def, saved);
+        let mut run = TransformerRun::new_seeded(&def, saved, &AnonymizerConfig::with_defaults());
         let mut line = make_line("hello");
         let keep = run.process_line(&mut line);
         assert!(keep);
@@ -318,7 +323,7 @@ mod tests {
             transforms: vec![],
             builtin: Some(BuiltinTransformer::PiiAnonymizer),
         };
-        let mut run = TransformerRun::new_seeded(&def, saved);
+        let mut run = TransformerRun::new_seeded(&def, saved, &AnonymizerConfig::with_defaults());
 
         // Process a line containing the previously-seen IP
         let mut line = make_line("Connected to 192.168.1.1 via wifi");

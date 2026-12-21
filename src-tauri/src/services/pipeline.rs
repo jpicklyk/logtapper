@@ -1022,10 +1022,11 @@ pub fn results(
         sample_line_nums: Vec<usize>,
         emission_count: usize,
         recent_emissions: Vec<Value>,
+        recent_emission_lines: Vec<usize>,
         vars: HashMap<String, Value>,
     }
 
-    let raw_reporters: Vec<RawReporter> = {
+    let mut raw_reporters: Vec<RawReporter> = {
         let results = lock_svc(&state.pipeline_results, "pipeline_results")?;
         match results.get(session_id) {
             None => Vec::new(),
@@ -1049,6 +1050,13 @@ pub fn results(
                         .take(10)
                         .map(|e| serde_json::to_value(e).unwrap_or(json!(null)))
                         .collect(),
+                    recent_emission_lines: run_result
+                        .emissions
+                        .iter()
+                        .rev()
+                        .take(10)
+                        .map(|e| e.line_num)
+                        .collect(),
                     vars: run_result.vars.clone(),
                 })
                 .collect(),
@@ -1060,6 +1068,7 @@ pub fn results(
         processor_id: String,
         transition_count: usize,
         final_state: Value,
+        final_state_lines: Vec<usize>,
         recent_transitions: Vec<StateTransition>,
     }
 
@@ -1080,7 +1089,7 @@ pub fn results(
         })
     };
 
-    let raw_trackers: Vec<RawTracker> = if from_pipeline.is_none() && from_stream.is_none() {
+    let mut raw_trackers: Vec<RawTracker> = if from_pipeline.is_none() && from_stream.is_none() {
         Vec::new()
     } else {
         let mut tracker_ids: Vec<String> = from_pipeline
@@ -1110,6 +1119,7 @@ pub fn results(
                     processor_id: tracker_id,
                     transition_count: transitions.len(),
                     final_state,
+                    final_state_lines: last_change_lines(transitions),
                     recent_transitions: transitions.iter().rev().take(20).cloned().collect(),
                 }
             })
@@ -1127,6 +1137,29 @@ pub fn results(
         }
     }
     let line_text = redacted_line_texts(ctx, session_id, &needed)?;
+
+    // ── Redact the structured values derived from those lines ────────────────
+    for r in &mut raw_reporters {
+        let mut lines = r.sample_line_nums.clone();
+        lines.extend(&r.recent_emission_lines);
+        redact_result_values(
+            ctx,
+            session_id,
+            &lines,
+            r.recent_emissions
+                .iter_mut()
+                .filter_map(|e| e.get_mut("fields"))
+                .chain(r.vars.values_mut()),
+        )?;
+    }
+    for t in &mut raw_trackers {
+        redact_result_values(
+            ctx,
+            session_id,
+            &t.final_state_lines,
+            change_values_mut(&mut t.recent_transitions).chain([&mut t.final_state]),
+        )?;
+    }
 
     // ── Names come from the processor registry (its own lock scope) ──────────
     let names = processor_names(
@@ -1251,18 +1284,32 @@ pub fn processor_detail(
                         )
                     })
             };
-            let Some((matched_nums, matched_line_count, emission_count, vars, emission_page)) =
-                found
+            let Some((
+                matched_nums,
+                matched_line_count,
+                emission_count,
+                mut vars,
+                mut emission_page,
+            )) = found
             else {
                 return Err(ServiceError::NotFound(
                     "no results for this processor/session".to_string(),
                 ));
             };
+            let mut source_lines = matched_nums.clone();
+            source_lines.extend(emission_page.iter().map(|(ln, _)| *ln));
+            redact_result_values(
+                ctx,
+                session_id,
+                &source_lines,
+                emission_page
+                    .iter_mut()
+                    .filter_map(|(_, e)| e.get_mut("fields"))
+                    .chain(vars.values_mut()),
+            )?;
 
             let line_text = if include_line_text {
-                let mut needed = matched_nums.clone();
-                needed.extend(emission_page.iter().map(|(ln, _)| *ln));
-                redacted_line_texts(ctx, session_id, &needed)?
+                redacted_line_texts(ctx, session_id, &source_lines)?
             } else {
                 HashMap::new()
             };
@@ -1312,18 +1359,26 @@ pub fn processor_detail(
                         .map(|sr| (sr.transitions.clone(), json!(sr.current_state)))
                 }
             };
-            let Some((transitions, final_state)) = found else {
+            let Some((transitions, mut final_state)) = found else {
                 return Err(ServiceError::NotFound(
                     "no tracker results for this processor/session".to_string(),
                 ));
             };
 
-            let window: Vec<StateTransition> = transitions
+            let mut window: Vec<StateTransition> = transitions
                 .iter()
                 .skip(page.offset)
                 .take(page.limit)
                 .cloned()
                 .collect();
+            let mut source_lines = last_change_lines(&transitions);
+            source_lines.extend(window.iter().map(|t| t.line_num));
+            redact_result_values(
+                ctx,
+                session_id,
+                &source_lines,
+                change_values_mut(&mut window).chain([&mut final_state]),
+            )?;
 
             let line_text = if include_line_text {
                 let needed: Vec<usize> = window.iter().map(|t| t.line_num).collect();
@@ -1363,14 +1418,19 @@ pub fn processor_vars(
     session_id: &str,
     processor_id: &str,
 ) -> Result<HashMap<String, Value>, ServiceError> {
-    let pr = lock_svc(&ctx.state().pipeline_results, "pipeline_results")?;
-    let session_results = pr.get(session_id).ok_or_else(|| {
-        ServiceError::NotFound(format!("No pipeline results for session '{session_id}'"))
-    })?;
-    let result = session_results
-        .get(processor_id)
-        .ok_or_else(|| ServiceError::NotFound(format!("No result for processor '{processor_id}'")))?;
-    Ok(result.vars.clone())
+    let (mut vars, source_lines) = {
+        let pr = lock_svc(&ctx.state().pipeline_results, "pipeline_results")?;
+        let session_results = pr.get(session_id).ok_or_else(|| {
+            ServiceError::NotFound(format!("No pipeline results for session '{session_id}'"))
+        })?;
+        let result = session_results.get(processor_id).ok_or_else(|| {
+            ServiceError::NotFound(format!("No result for processor '{processor_id}'"))
+        })?;
+        let lines: Vec<usize> = result.matched_line_nums.iter().take(100).copied().collect();
+        (result.vars.clone(), lines)
+    };
+    redact_result_values(ctx, session_id, &source_lines, vars.values_mut())?;
+    Ok(vars)
 }
 
 /// Every line one processor touched, with its text. Backs the
@@ -1498,6 +1558,54 @@ fn processor_names<'a>(
         }
     }
     Ok(out)
+}
+
+/// Redact structured result values for this caller, given the lines they came
+/// from.
+///
+/// Results are stored as the run produced them, and a `Ui` run under the
+/// default mode stores raw values — so whoever *reads* them decides, exactly
+/// as for line text. `source_lines` are redacted first (and discarded): that
+/// recognises values like a serial number that are only identifiable next to
+/// their label, and [`policy::redact_values`] then reuses their tokens.
+/// A no-op for a caller that may see raw text.
+pub(crate) fn redact_result_values<'v>(
+    ctx: &ServiceCtx,
+    session_id: &str,
+    source_lines: &[usize],
+    values: impl IntoIterator<Item = &'v mut Value>,
+) -> Result<(), ServiceError> {
+    if !policy::should_anonymize(ctx, session_id) {
+        return Ok(());
+    }
+    redacted_line_texts(ctx, session_id, source_lines)?;
+    policy::redact_values(ctx, session_id, values);
+    Ok(())
+}
+
+/// The lines whose transitions produced each field's value as of the end of
+/// `transitions` (ordered by line).
+pub(crate) fn last_change_lines(transitions: &[StateTransition]) -> Vec<usize> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut lines = Vec::new();
+    for t in transitions.iter().rev() {
+        let already_seen = seen.len();
+        seen.extend(t.changes.keys().map(String::as_str));
+        if seen.len() > already_seen {
+            lines.push(t.line_num);
+        }
+    }
+    lines
+}
+
+/// Both sides of every field change in `transitions`.
+pub(crate) fn change_values_mut<'v>(
+    transitions: impl IntoIterator<Item = &'v mut StateTransition>,
+) -> impl Iterator<Item = &'v mut Value> {
+    transitions
+        .into_iter()
+        .flat_map(|t| t.changes.values_mut())
+        .flat_map(|c| [&mut c.from, &mut c.to])
 }
 
 /// Resolve `line_nums` to redacted text, one line per entry that exists.
@@ -2731,6 +2839,70 @@ pipeline:
             !raw.contains("@example.com"),
             "an agent must not see raw PII: {raw}"
         );
+    }
+
+    fn seed_raw_values(ctx: &ServiceCtx) {
+        install(ctx, "trk@official", tracker_processor("trk"));
+        seed_reporter(ctx, "s1", "rep@official");
+        seed_tracker(ctx, "s1", "trk@official");
+        let state = ctx.state();
+        let mut pr = state.pipeline_results.lock().unwrap();
+        let rr = pr.get_mut("s1").unwrap().get_mut("rep@official").unwrap();
+        rr.vars.insert("last".into(), json!("user0@example.com"));
+        rr.vars.insert("seen".into(), json!({ "user2@example.com": 3 }));
+        rr.emissions[1].fields.push(("who".into(), json!("user2@example.com")));
+        drop(pr);
+        let mut st = state.state_tracker_results.lock().unwrap();
+        let trk = st.get_mut("s1").unwrap().get_mut("trk@official").unwrap();
+        trk.final_state.insert("account".into(), json!("user1@example.com"));
+        trk.transitions[0].changes.insert(
+            "account".into(),
+            FieldChange { from: json!("user0@example.com"), to: json!("user1@example.com") },
+        );
+    }
+
+    /// Everything the three result reads return, as the caller would see it.
+    fn result_reads(ctx: &ServiceCtx) -> Vec<String> {
+        let page = DetailPage { offset: 0, limit: 50, include_emissions: true };
+        vec![
+            format!("{:?}", results(ctx, "s1", None).unwrap()),
+            format!("{:?}", processor_detail(ctx, "s1", "rep@official", page, true).unwrap()),
+            format!("{:?}", processor_detail(ctx, "s1", "trk@official", page, true).unwrap()),
+            format!("{:?}", processor_vars(ctx, "s1", "rep@official").unwrap()),
+        ]
+    }
+
+    /// A `Ui` run stores raw values; an agent reading them later must not get
+    /// them just because they arrive as fields rather than line text.
+    #[test]
+    fn stored_result_values_are_redacted_for_an_agent_only() {
+        let (ui, _t) = test_ctx().with_pii_session("s1", 5).build();
+        seed_raw_values(&ui);
+
+        let agent = ui.with_caller(Caller::Agent { client: "mcp".into() });
+        for out in result_reads(&agent) {
+            assert!(!out.contains("@example.com"), "raw value reached an agent: {out}");
+            assert!(out.contains("<EMAIL-"), "the value must survive as a token: {out}");
+        }
+        for out in result_reads(&ui) {
+            assert!(out.contains("@example.com"), "the UI reads raw values: {out}");
+        }
+    }
+
+    #[test]
+    fn last_change_lines_covers_every_field_once() {
+        let transition = |line_num: usize, fields: &[&str]| StateTransition {
+            line_num,
+            timestamp: 0,
+            transition_name: String::new(),
+            changes: fields
+                .iter()
+                .map(|f| ((*f).to_string(), FieldChange { from: json!(0), to: json!(1) }))
+                .collect(),
+        };
+        let all = [transition(1, &["a"]), transition(2, &["b", "c"]), transition(3, &["b"]), transition(4, &["a"])];
+        // 1 is superseded by 4; 2 still holds the last change of `c`.
+        assert_eq!(last_change_lines(&all), vec![4, 3, 2]);
     }
 
     #[test]

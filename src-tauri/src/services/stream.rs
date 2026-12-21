@@ -1442,6 +1442,13 @@ fn flush_batch(
     // skipped and its now-stale state is dropped. See `AppState::stream_epochs`.
     let epoch0 = state.current_stream_epoch(session_id);
 
+    // Read per batch, so a config change reaches a running capture.
+    let anonymizer_config = state
+        .anonymizer_config
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+
     // ── Step 1: Snapshot current total_lines (before appending) ───────────────
     let first_new_line = {
         let sessions = match state.sessions.lock() {
@@ -1623,6 +1630,7 @@ fn flush_batch(
                             crate::processors::transformer::engine::TransformerRun::new_seeded(
                                 def.as_ref(),
                                 cont,
+                                &anonymizer_config,
                             );
                         (t_id.clone(), run)
                     })
@@ -1948,7 +1956,7 @@ fn flush_batch(
 
                 // Build PipelineCore from continuous state
                 let mut core =
-                    PipelineCore::from_continuous_state(&partitioned, pipeline_ctx, continuous);
+                    PipelineCore::from_continuous_state(&partitioned, pipeline_ctx, continuous, &anonymizer_config);
 
                 // Build LineContext batch for the core to process.
                 // Trackers see original (pre-PII) messages for capture regexes.
@@ -2621,6 +2629,36 @@ schema:
         assert_eq!(matches.len(), 1, "a matching line must emit exactly one watch-match");
         assert_eq!(matches[0].payload["sessionId"], "s1");
         assert_eq!(matches[0].payload["newMatches"], 1);
+    }
+
+    /// A live capture must anonymize with the user's config (here a custom
+    /// pattern), and redact both views of the line a script can read.
+    #[test]
+    fn flush_batch_anonymizes_with_the_users_config() {
+        let (ctx, _tmp) = test_ctx().build();
+        seed_stream_session(&ctx, "s1");
+        let mut cfg = crate::anonymizer::config::AnonymizerConfig::with_defaults();
+        cfg.detectors.push(crate::services::testing::custom_detector("Falcon"));
+        super::super::settings::set_anonymizer_config(&ctx, cfg).unwrap();
+        install(
+            &ctx,
+            pipeline::PII_ANONYMIZER_ID,
+            include_str!("../processors/builtin/pii_anonymizer.yaml"),
+        );
+        ctx.state().stream_transformer_state.lock().unwrap().insert(
+            "s1".to_string(),
+            HashMap::from([(
+                pipeline::PII_ANONYMIZER_ID.to_string(),
+                crate::processors::transformer::types::ContinuousTransformerState::default(),
+            )]),
+        );
+
+        let sink = RecordingSink::new();
+        flush_batch(vec![logcat_line("codename Falcon")], "s1", "s1-src", &ctx, 1000, &sink);
+
+        let batch = format!("{:?}", sink.events());
+        assert!(batch.contains("codename"), "the line must have been emitted: {batch}");
+        assert!(!batch.contains("Falcon"), "{batch}");
     }
 
     #[test]

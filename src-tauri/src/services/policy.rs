@@ -327,6 +327,66 @@ pub fn redact_lines(ctx: &ServiceCtx, session_id: &str, lines: &mut [String], ma
     }
 }
 
+/// [`redact_line`] for pieces of one line, such as regex capture groups. Each
+/// piece is redacted with the whole line as context, so a group that covers
+/// half an address yields its token, not the half. Same lock rule as
+/// [`redact_lines`].
+pub fn redact_slices(
+    ctx: &ServiceCtx,
+    session_id: &str,
+    raw: &str,
+    ranges: &[std::ops::Range<usize>],
+    max_chars: usize,
+) -> Vec<String> {
+    if !should_anonymize(ctx, session_id) {
+        return ranges.iter().map(|r| truncate_str(&raw[r.clone()], max_chars)).collect();
+    }
+    with_session_anonymizer(ctx.state(), session_id, |anon| {
+        ranges
+            .iter()
+            .map(|r| truncate_str(&anon.anonymize_slice(raw, r.clone()), max_chars))
+            .collect()
+    })
+}
+
+/// [`redact_lines`] for structured values derived from log text: vars,
+/// emission fields, tracker fields, correlator fields.
+///
+/// A value lifted out of its line can lose the context a detector needs, so
+/// callers that know the source lines go through
+/// `pipeline::redact_result_values`, which redacts those lines first and lets
+/// this pick up the tokens they produced. Same lock rule as [`redact_lines`].
+pub fn redact_values<'v>(
+    ctx: &ServiceCtx,
+    session_id: &str,
+    values: impl IntoIterator<Item = &'v mut serde_json::Value>,
+) {
+    if !should_anonymize(ctx, session_id) {
+        return;
+    }
+    with_session_anonymizer(ctx.state(), session_id, |anon| {
+        for value in values {
+            anon.anonymize_value(value);
+        }
+    });
+}
+
+/// [`redact_values`] for values already rendered to text, such as chart labels.
+pub fn redact_labels<'v>(
+    ctx: &ServiceCtx,
+    session_id: &str,
+    labels: impl IntoIterator<Item = &'v mut String>,
+) {
+    if !should_anonymize(ctx, session_id) {
+        return;
+    }
+    with_session_anonymizer(ctx.state(), session_id, |anon| {
+        for label in labels {
+            *label = anon.anonymize_known(label);
+        }
+    });
+}
+
 /// Apply `session_id`'s anonymizer to `raw`, unconditionally.
 ///
 /// This is the *mechanism*, not the decision — [`should_anonymize`] owns the
@@ -335,8 +395,8 @@ pub fn redact_lines(ctx: &ServiceCtx, session_id: &str, lines: &mut [String], ma
 /// so token numbering stays stable across multiple bridge calls, creating one
 /// from the current default `anonymizer_config` on first use.
 ///
-/// Locks `anonymizer_config` then `mcp_anonymizers`, each acquired and
-/// released in turn. Never held across an `.await`; never nested with
+/// Locks `mcp_anonymizers`, and `anonymizer_config` inside it only when the
+/// session has no anonymizer yet. Never held across an `.await`; never nested with
 /// `sessions` or `pipeline_results`. Enforced at every call site: `h_query`,
 /// `h_search`, `h_search_with_context`, and `h_lines_around` all collect RAW
 /// text under the `sessions` lock first, drop it, and only then call this
@@ -352,9 +412,8 @@ pub fn anonymize_session_text(state: &AppState, session_id: &str, raw: &str) -> 
 /// Apply `session_id`'s anonymizer to every element of `lines`, in place and
 /// in order, unconditionally — the batch form of [`anonymize_session_text`].
 ///
-/// Acquires `anonymizer_config` then `mcp_anonymizers` **once** for the whole
-/// batch: a viewer page under `All` redacts a few hundred lines per scroll,
-/// and per-line locking (plus a per-line clone of the detector config) was
+/// Acquires the anonymizer locks **once** for the whole batch: a viewer page
+/// under `All` redacts a few hundred lines per scroll, and per-line locking was
 /// the cost that made the single-line helper unsuitable for that path. Same
 /// cached per-session `LogAnonymizer`, same token numbering, same lock-order
 /// rule (never nested under `sessions`).
@@ -362,21 +421,37 @@ pub fn anonymize_session_lines(state: &AppState, session_id: &str, lines: &mut [
     if lines.is_empty() {
         return;
     }
-    let config = state
-        .anonymizer_config
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
+    with_session_anonymizer(state, session_id, |anon| {
+        for line in lines.iter_mut() {
+            *line = anon.anonymize(line).0;
+        }
+    });
+}
+
+/// Run `f` with `session_id`'s cached anonymizer, creating it from the current
+/// config on first use.
+///
+/// The config is read *inside* the `mcp_anonymizers` lock:
+/// `settings::set_anonymizer_config` stores the new config first and clears the
+/// cache second (never holding both), so an anonymizer built from the old
+/// config can never be inserted after that clear.
+fn with_session_anonymizer<T>(
+    state: &AppState,
+    session_id: &str,
+    f: impl FnOnce(&LogAnonymizer) -> T,
+) -> T {
     let mut anon_map = state
         .mcp_anonymizers
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let anon = anon_map
-        .entry(session_id.to_string())
-        .or_insert_with(|| LogAnonymizer::from_config(&config));
-    for line in lines.iter_mut() {
-        *line = anon.anonymize(line).0;
-    }
+    let anon = anon_map.entry(session_id.to_string()).or_insert_with(|| {
+        let config = state
+            .anonymizer_config
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        LogAnonymizer::from_config(&config)
+    });
+    f(anon)
 }
 
 /// Truncate a string to at most `max_chars` characters, appending "..." if cut.

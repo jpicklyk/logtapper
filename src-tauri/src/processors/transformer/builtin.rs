@@ -23,21 +23,31 @@ impl PiiTransformer {
         }
     }
 
-    /// Restore a PiiTransformer with previously saved token mappings so that
+    /// The user's configured detectors plus previously saved token mappings, so
     /// the same raw values continue to receive the same tokens across batches.
-    pub fn from_mappings(mappings: HashMap<String, String>) -> Self {
+    pub fn from_config_with_mappings(
+        config: &AnonymizerConfig,
+        mappings: HashMap<String, String>,
+    ) -> Self {
         use crate::anonymizer::mapping::PiiMappings;
         PiiTransformer {
-            anonymizer: LogAnonymizer::with_saved_mappings(PiiMappings::from_saved(mappings)),
+            anonymizer: LogAnonymizer::from_config_with_mappings(
+                config,
+                PiiMappings::from_saved(mappings),
+            ),
         }
     }
 
     /// Apply PII anonymization to a line in place.
-    /// Updates line.message. The anonymizer internal PiiMappings tracks
-    /// raw_value to token mapping for consistency within a session.
+    /// Updates `line.message` and `line.raw`: scripts and correlators read
+    /// both, so redacting only the message would leave the original one field
+    /// away. The anonymizer internal PiiMappings tracks raw_value to token
+    /// mapping for consistency within a session.
     pub fn apply(&mut self, line: &mut LineContext) {
         let (anonymized, _spans) = self.anonymizer.anonymize(&line.message);
         line.message = Arc::from(anonymized.as_str());
+        let (anonymized, _spans) = self.anonymizer.anonymize(&line.raw);
+        line.raw = Arc::from(anonymized.as_str());
     }
 
     /// Snapshot of accumulated PII mappings (raw value to token).
