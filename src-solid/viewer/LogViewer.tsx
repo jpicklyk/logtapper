@@ -11,6 +11,8 @@ import type { ViewerController } from './controller';
 import { createVirtualBase, DEFAULT_ROW_HEIGHT } from './virtualBase';
 import { ScrollControls } from './scrollControls';
 import { SelectionManager } from './selection';
+import { loadRows } from './copyRows';
+import { createGenerationGuard } from '../reactive';
 import { installBench } from '@bench';
 import { Row } from './Row';
 import styles from './LogViewer.module.css';
@@ -548,6 +550,10 @@ export function LogViewer(props: LogViewerProps) {
   };
 
   // ── Ctrl+C copy + Alt box-select cursor (window-level, as in React) ──────
+  /** Bumped per copy: loading lines takes time, and only the last copy may write. */
+  const copyGuard = createGenerationGuard();
+  onCleanup(() => copyGuard.bump());
+
   onMount(() => {
     const onWindowKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Alt') {
@@ -562,11 +568,24 @@ export function LogViewer(props: LogViewerProps) {
       // text — let the browser own that copy.
       if (window.getSelection()?.toString()) return;
       e.preventDefault();
-      // Read the source once here — `buildCopyText` calls the getter
-      // synchronously, so it never outlives this handler.
+      // Everything is read once here, in the handler: what the selection means
+      // must not change while missing lines load, and a promise continuation is
+      // not a tracked scope.
       const src = props.dataSource;
-      const text = buildCopyText(sel, (n) => src.getLine(n)?.raw);
-      if (text == null) return;
+      const sid = props.sessionId;
+      const onError = props.onError;
+      const cached = new Map<number, string>();
+      const missing: number[] = [];
+      const note = (row: number): void => {
+        const line = src.getLine(row);
+        if (line) cached.set(row, line.raw);
+        else if (row < renderCount()) missing.push(row);
+      };
+      if (sel.mode === 'box' && sel.box) {
+        for (let row = sel.box.startLine; row <= sel.box.endLine; row++) note(row);
+      } else {
+        [...sel.selected].sort((a, b) => a - b).forEach(note);
+      }
       // The clipboard is an External pathway: what the cache holds is raw
       // under mode External (and already tokenized under All), so the
       // assembled text goes through the backend's `anonymize_text` for this
@@ -574,12 +593,19 @@ export function LogViewer(props: LogViewerProps) {
       // command returns its input unchanged when the mode says raw — and a
       // rejection writes nothing rather than the raw text. A bare viewer with
       // no session (tests) has nothing to redact against.
-      // Both read once here, in the handler — a `.catch` is not a tracked scope.
-      const sid = props.sessionId;
-      const onError = props.onError;
-      (sid != null ? anonymizeText(sid, text) : Promise.resolve(text))
-        .then(writeClipboard)
-        .catch((e: unknown) => onError?.(`Copy failed: ${String(e)}`));
+      const gen = copyGuard.bump();
+      const write = async (loaded: ReadonlyMap<number, string>): Promise<void> => {
+        const text = buildCopyText(sel, (n) => cached.get(n) ?? loaded.get(n));
+        if (text == null) return;
+        const safe = sid != null ? await anonymizeText(sid, text) : text;
+        if (copyGuard.isCurrent(gen)) writeClipboard(safe);
+      };
+      const done = missing.length === 0
+        ? write(new Map())
+        : loadRows(src, missing, missing.map(toAbsolute)).then(write);
+      done.catch((e: unknown) => {
+        if (copyGuard.isCurrent(gen)) onError?.(`Copy failed: ${String(e)}`);
+      });
     };
     const onWindowKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'Alt') container?.classList.remove(styles.altMode);

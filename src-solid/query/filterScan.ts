@@ -334,6 +334,23 @@ export class FilterScan {
     await this.scan(sessionId, next, ast);
   }
 
+  /**
+   * Run the committed expression again over the file as it is now, for a scan
+   * that started while the file was still being indexed: the backend fixes its
+   * range when a scan starts, so lines indexed later were never looked at.
+   *
+   * The file only grew, so every match found so far still holds. They are kept,
+   * and the viewer gains rows at the end instead of emptying and refilling.
+   */
+  async rescan(): Promise<void> {
+    const ast = this.committedAst;
+    const sessionId = this.sessionId;
+    const phase = untrack(this.phase);
+    // 'parsing' has not started its scan yet, so it will see the whole file.
+    if (!ast || sessionId === null || (phase !== 'scanning' && phase !== 'done')) return;
+    await this.scan(sessionId, this.guard.bump(), ast);
+  }
+
   /** Scan everything the session holds for `ast`, as generation `gen`. */
   private async scan(sessionId: string, gen: number, ast: FilterNode): Promise<void> {
     // Cancel any previous backend filter before starting a new one.

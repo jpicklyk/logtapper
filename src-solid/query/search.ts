@@ -40,6 +40,12 @@ export interface SearchRunner {
   /** Run `query` against `sessionId`, superseding any run in flight. `null`
    *  clears everything (equivalent to `PaneSearchActions.setSearch(null)`). */
   run(sessionId: string, query: SearchQuery | null): void;
+  /**
+   * Run the last query again because the file has grown (indexing finished).
+   * Hits found so far stay, and the viewer does not move unless the first hit
+   * of a search still in flight has yet to turn up.
+   */
+  refresh(): void;
   /** Toggle whether `hits()` also narrows the rendered line set. */
   setMatchesOnly(matchesOnly: boolean): void;
   /** Advance to the next / previous hit, wrapping at either end. */
@@ -68,6 +74,7 @@ export function createSearchRunner(deps: SearchRunnerDeps): SearchRunner {
      *  progress and its `searchLogs` resolution are both dropped. */
     let gen = 0;
     let sessionId: string | null = null;
+    let lastQuery: SearchQuery | null = null;
     let matchesOnly = false;
     let unlisten: (() => void) | null = null;
     let disposed = false;
@@ -116,10 +123,11 @@ export function createSearchRunner(deps: SearchRunnerDeps): SearchRunner {
       controller.scrollToLine(sessionId, line, { highlight: true, select: [line, line], source: 'search' });
     };
 
-    const run = (targetSession: string, query: SearchQuery | null): void => {
+    const start = (targetSession: string, query: SearchQuery | null, refreshing: boolean): void => {
       const myGen = ++gen;
       teardown();
       sessionId = targetSession;
+      lastQuery = query;
 
       if (!query || !query.text.trim()) {
         clearState('idle');
@@ -127,8 +135,13 @@ export function createSearchRunner(deps: SearchRunnerDeps): SearchRunner {
         return;
       }
 
-      clearState('searching');
       let jumpedFirst = false;
+      if (refreshing) {
+        jumpedFirst = untrack(current) >= 0 || untrack(phase) === 'done';
+        setPhase('searching');
+      } else {
+        clearState('searching');
+      }
       /** This run's `searchLogs` has settled (resolved, rejected or been
        *  superseded) — see the `listen(...).then` below for why it matters. */
       let settled = false;
@@ -196,6 +209,14 @@ export function createSearchRunner(deps: SearchRunnerDeps): SearchRunner {
         });
     };
 
+    const run = (targetSession: string, query: SearchQuery | null): void => start(targetSession, query, false);
+
+    const refresh = (): void => {
+      const at = untrack(phase);
+      if (!sessionId || !lastQuery || (at !== 'searching' && at !== 'done')) return;
+      start(sessionId, lastQuery, true);
+    };
+
     const setMatchesOnly = (value: boolean): void => {
       matchesOnly = value;
       publishLineSet();
@@ -226,6 +247,6 @@ export function createSearchRunner(deps: SearchRunnerDeps): SearchRunner {
       disposeRoot();
     };
 
-    return { phase, hits, summary, current, error, run, setMatchesOnly, next, prev, cancel, dispose };
+    return { phase, hits, summary, current, error, run, refresh, setMatchesOnly, next, prev, cancel, dispose };
   });
 }

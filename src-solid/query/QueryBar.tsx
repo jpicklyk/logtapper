@@ -1,5 +1,5 @@
 /** @jsxImportSource solid-js */
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, untrack } from 'solid-js';
 import {
   cancelFilter,
   closeFilter,
@@ -50,6 +50,9 @@ export interface QueryBarProps {
   /** The session is a running capture, so a `package:` filter keeps following
    *  the app across restarts. */
   live?: boolean;
+  /** The file is still being indexed. When that ends, the filter and search run
+   *  again: what they answered so far covers only the lines indexed by then. */
+  indexing?: boolean;
   /**
    * Registers this bar's `FilterScan` instance (L4) as the live-stream
    * incremental-match target **for `sessionId`** — App.tsx owns the registry
@@ -120,6 +123,12 @@ export function QueryBar(props: QueryBarProps) {
     const timer = setInterval(() => void scan.refreshPackagePids(), PACKAGE_REFRESH_MS);
     onCleanup(() => clearInterval(timer));
   });
+
+  createEffect(on(() => props.indexing ?? false, (indexing, was) => {
+    if (indexing || !was) return;
+    void scan.rescan();
+    runner.refresh();
+  }));
 
   const [mode, setMode] = createSignal<QueryMode>(initial.mode);
   const [textDraft, setTextDraft] = createSignal(initial.text);

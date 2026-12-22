@@ -465,6 +465,38 @@ describe('LogViewer copy', () => {
     expect(writeClipboard).not.toHaveBeenCalled();
   });
 
+  /** Select rows 0..to with a click and a shift-click, then press Ctrl+C. */
+  const copyThrough = (container: HTMLElement, to: number) => {
+    const row = (n: number) => rows(container).find((r) => r.getAttribute('data-line') === String(n))!;
+    fireEvent.click(row(0));
+    fireEvent.click(row(to), { shiftKey: true });
+    fireEvent.keyDown(window, { key: 'c', ctrlKey: true });
+  };
+
+  it('loads selected lines the cache does not hold before copying', async () => {
+    const src = makeSource(100, 4);
+    render(() => <LogViewer dataSource={src} totalLineCount={100} />);
+    const getLines = vi.fn((offset: number, count: number) =>
+      Promise.resolve(Array.from({ length: count }, (_, i) => makeLine(offset + i))));
+    src.getLines = getLines;
+    copyThrough(document.body, 8);
+
+    await vi.waitFor(() => expect(writeClipboard).toHaveBeenCalledTimes(1));
+    expect(getLines).toHaveBeenCalledWith(4, 5);
+    const [, getText] = vi.mocked(buildCopyText).mock.calls[0];
+    expect([0, 3, 4, 8].map(getText)).toEqual(['line 0', 'line 3', 'line 4', 'line 8']);
+  });
+
+  it('copies nothing and says so when a selected line cannot be loaded', async () => {
+    const onError = vi.fn();
+    const src = makeSource(100, 4); // getLines resolves with no lines
+    render(() => <LogViewer dataSource={src} totalLineCount={100} onError={onError} />);
+    copyThrough(document.body, 8);
+
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledWith(expect.stringContaining('could not be loaded')));
+    expect(writeClipboard).not.toHaveBeenCalled();
+  });
+
   it('does not copy when nothing is selected', () => {
     const src = makeSource(100);
     render(() => <LogViewer dataSource={src} totalLineCount={100} />);

@@ -835,6 +835,7 @@ export function App(props: AppProps) {
                                   controller={controller}
                                   active={splitView.activePane() === 'main'}
                                   live={entry().kind === 'live'}
+                                  indexing={entry().isIndexing}
                                   bindLiveFilter={bindLiveFilter}
                                 />
                               )}
@@ -872,6 +873,7 @@ export function App(props: AppProps) {
                             controller={controller}
                             active={splitView.activePane() === 'secondary'}
                             live={entry().kind === 'live'}
+                            indexing={entry().isIndexing}
                             bindLiveFilter={bindLiveFilter}
                           />
                         )}

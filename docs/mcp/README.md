@@ -159,6 +159,7 @@ access — those switches are UI-only by design.
 | Symptom | Cause | Fix |
 |---|---|---|
 | Tools are listed, but Claude reports "LogTapper is not running, or the MCP bridge is unavailable" | Bridge off, or LogTapper not running | Enable **Settings → General → MCP Integration**, and keep LogTapper open |
+| Claude reports that LogTapper "did not answer in time" | LogTapper is open but busy, usually with a large file | Wait for indexing or the pipeline to finish, then ask again |
 | The client cannot connect to the URL at all | Bridge off (the MCP server runs only while it is on), or the client was started first | Enable the bridge, then reconnect or restart the client |
 | Settings says the MCP server did not start, naming an address-in-use error | Another program owns port 40405 | Change the port in the same Settings section; the URL and copy buttons follow it. Re-register clients with the new URL, and set the Claude Desktop extension's **LogTapper MCP URL** setting to match |
 | No `logtapper` tools appear at all | Wrong URL, or client not restarted | Copy the URL from Settings again, then fully restart your client |

@@ -67,6 +67,8 @@ type QueuedResponse = { status: number; body: unknown };
 
 let recordedCalls: RecordedCall[] = [];
 let queuedResponse: QueuedResponse | null = null;
+/** Thrown by the next fetch instead of answering. */
+let queuedFailure: Error | null = null;
 
 function fakeResponse(status: number, body: unknown): Response {
   return {
@@ -85,6 +87,7 @@ beforeAll(() => {
     const rawBody = init?.body;
     const body = typeof rawBody === "string" ? JSON.parse(rawBody) : undefined;
     recordedCalls.push({ method: init?.method ?? "GET", url, body });
+    if (queuedFailure) throw queuedFailure;
     const queued = queuedResponse;
     queuedResponse = null;
     return queued ? fakeResponse(queued.status, queued.body) : fakeResponse(200, {});
@@ -98,6 +101,7 @@ afterAll(() => {
 afterEach(() => {
   recordedCalls = [];
   queuedResponse = null;
+  queuedFailure = null;
 });
 
 // ---------------------------------------------------------------------------
@@ -405,6 +409,26 @@ describe("bridge error envelope", () => {
 // plus the B1 error statuses (404 unknown session, 400 unknown id) mapping
 // through handleBridgeError the same way every other tool does.
 // ---------------------------------------------------------------------------
+
+describe("a request the bridge never answers", () => {
+  const call = async () => {
+    const result = await client.callTool({ name: "logtapper_chain", arguments: { session_id: S, action: "get" } });
+    return { result, text: (result.content as Array<{ text: string }>)[0].text };
+  };
+
+  it("reports a timeout as a busy app, not a closed one", async () => {
+    queuedFailure = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    const { result, text } = await call();
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(text).code).toBe("TIMEOUT");
+    expect(text).not.toContain("not running");
+  });
+
+  it("still reports a refused connection as LogTapper not running", async () => {
+    queuedFailure = new TypeError("fetch failed");
+    expect(JSON.parse((await call()).text).running).toBe(false);
+  });
+});
 
 describe("logtapper_processors install", () => {
   it("'install' with path sends only the path", async () => {

@@ -141,6 +141,24 @@ describe('QueryBar', () => {
     }
   });
 
+  it('runs the filter and the search again when indexing ends', async () => {
+    bridge.createFilter.mockReset().mockResolvedValue({ filterId: 'f1', sessionId: 's1', totalLines: 100 });
+    bridge.searchLogs.mockReset().mockResolvedValue(emptySummary());
+    const [indexing, setIndexing] = createSignal(true);
+    const store = createTestStore({ mode: 'filter', expr: 'level:E' });
+    const controller = createViewerController({ focusSession: () => {} });
+    render(() => <QueryBar sessionId="s1" store={store} controller={controller} indexing={indexing()} />);
+    await vi.waitFor(() => expect(bridge.createFilter).toHaveBeenCalledTimes(1));
+
+    setIndexing(false);
+    await vi.waitFor(() => expect(bridge.createFilter).toHaveBeenCalledTimes(2));
+    expect(bridge.searchLogs).not.toHaveBeenCalled(); // nothing was searched
+
+    setIndexing(true); // a re-index starts: nothing to redo until it ends
+    await Promise.resolve();
+    expect(bridge.createFilter).toHaveBeenCalledTimes(2);
+  });
+
   it('starts in search mode with the search input visible', () => {
     mount();
     expect(screen.getByPlaceholderText(/Search logs/)).toBeTruthy();

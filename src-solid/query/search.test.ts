@@ -158,6 +158,33 @@ describe('createSearchRunner', () => {
     expect(runner.current()).toBe(0);
   });
 
+  it('refresh keeps the hits and the position, and adds what the larger file has', async () => {
+    const listen = createFakeListen();
+    const { commands, calls, pending } = createFakeCommands();
+    const controller = fakeController();
+    const runner = createSearchRunner({ controller, listen: listen.listen, commands });
+    runner.refresh(); // nothing searched yet
+    expect(calls).toHaveLength(0);
+
+    runner.run('s1', query());
+    pending[0].resolve(summary([7, 9]));
+    await vi.waitFor(() => expect(runner.phase()).toBe('done'));
+    runner.next();
+    expect(runner.current()).toBe(1);
+    vi.mocked(controller.scrollToLine).mockClear();
+
+    runner.refresh();
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(calls[0]);
+    expect(runner.hits()).toEqual([7, 9]);
+    pending[1].resolve(summary([7, 9, 500]));
+    await vi.waitFor(() => expect(runner.phase()).toBe('done'));
+
+    expect(runner.hits()).toEqual([7, 9, 500]);
+    expect(runner.current()).toBe(1);
+    expect(controller.scrollToLine).not.toHaveBeenCalled();
+  });
+
   it('next/prev wrap at either end', async () => {
     const listen = createFakeListen();
     const { commands, pending } = createFakeCommands();
