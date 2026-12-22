@@ -57,6 +57,10 @@ pub type ArcSourceMatchRecord = std::sync::Arc<SourceMatchRecord>;
 // CorrelatorRun — stateful accumulator for one pass
 // ---------------------------------------------------------------------------
 
+/// Most matches kept per source when no `within_lines` bounds them. A trigger
+/// that never fires would otherwise keep every match of the run in memory.
+const MAX_BUFFERED_MATCHES: usize = 10_000;
+
 pub struct CorrelatorRun<'a> {
     def: &'a CorrelatorDef,
     /// Ring buffers of recent matches per non-trigger source ID.
@@ -132,6 +136,18 @@ impl<'a> CorrelatorRun<'a> {
                 });
                 if let Some(buf) = self.source_buffers.get_mut(&src_id) {
                     buf.push_back(record);
+                    // Line numbers only grow, so what is out of the line window
+                    // now stays out. Timestamps can jump back (a reboot), so a
+                    // time window is only checked when the trigger fires.
+                    if let Some(window) = self.def.correlate.within_lines {
+                        while buf.front().is_some_and(|r| {
+                            line.source_line_num.saturating_sub(r.line_num) > window
+                        }) {
+                            buf.pop_front();
+                        }
+                    } else if buf.len() > MAX_BUFFERED_MATCHES {
+                        buf.pop_front();
+                    }
                 }
             } else {
                 // This is a trigger match: evict stale entries from all non-trigger buffers,
@@ -586,5 +602,24 @@ mod tests {
 
         let result = run.finish();
         assert_eq!(result.events.len(), 1, "Expected 1 event (within ms window), got {}", result.events.len());
+    }
+
+    #[test]
+    fn matches_do_not_pile_up_while_the_trigger_never_fires() {
+        let ctx = PipelineContext::test_default();
+        for (within_lines, kept) in [(Some(100), 101), (None, MAX_BUFFERED_MATCHES)] {
+            let mut def = make_def("effect", "cause");
+            def.sources[0].filter = vec![FilterRule::MessageContains { value: "FIRE".to_string() }];
+            def.correlate.within_lines = within_lines;
+            let mut run = CorrelatorRun::new(&def);
+            let last = MAX_BUFFERED_MATCHES + 500;
+            for n in 0..=last {
+                run.process_line(&make_line(n, "T", "NON_TRIGGER"), &ctx);
+            }
+            assert_eq!(run.source_buffers["cause"].len(), kept, "{within_lines:?}");
+            run.process_line(&make_line(last + 1, "T", "FIRE"), &ctx);
+            let matched = &run.finish().events[0].matched_sources["cause"];
+            assert_eq!(matched.last().unwrap().line_num, last);
+        }
     }
 }
