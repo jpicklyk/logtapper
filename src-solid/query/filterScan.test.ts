@@ -557,6 +557,25 @@ describe('FilterScan', () => {
       expect(scan.phase()).toBe('done');
     });
 
+    it('rescan covers lines indexed since, without dropping the matches already shown', async () => {
+      const { scan, fake } = setup(async (names) => new Map(names.map((n) => [n, [42]])));
+      await scan.rescan(); // no expression yet
+      expect(fake.lineCalls).toHaveLength(0);
+
+      await scan.setExpression('s1', 'package:com.example');
+      const before = [...scan.lines()!];
+      expect(before.length).toBeGreaterThan(0);
+      const reads = fake.lineCalls.length;
+
+      const again = scan.rescan();
+      expect([...scan.lines()!]).toEqual(before); // still on screen while it runs
+      await again;
+      expect(fake.lineCalls.length).toBeGreaterThan(reads);
+      expect([...scan.lines()!]).toEqual(before);
+      expect(scan.matched()).toBe(before.length);
+      expect(scan.phase()).toBe('done');
+    });
+
     it('a refresh that resolves after the expression changed is dropped', async () => {
       let release: (m: Map<string, number[]>) => void = () => {};
       let calls = 0;

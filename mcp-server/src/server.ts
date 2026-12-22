@@ -31,7 +31,8 @@
  * `handleBridgeError`) and returns MCP's `{ isError: true, content }` shape —
  * a 404 is a real answer to a wrong question, not ordinary content. A
  * connection failure (LogTapper not running, or the bridge unreachable) is a
- * different kind of problem and keeps the pre-existing `notRunning()` shape.
+ * different kind of problem and keeps the pre-existing `notRunning()` shape. A
+ * request that timed out is neither: the app is there but slow (`timedOut()`).
  */
 
 import { McpServer, type ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -217,6 +218,28 @@ async function bridgeDelete<T>(
 
 type ToolResult = { content: Array<{ type: "text"; text: string }>; isError?: true };
 
+function timedOut(): ToolResult {
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(
+          {
+            code: "TIMEOUT",
+            message:
+              "LogTapper did not answer in time. It is probably busy with a large file, not closed. " +
+              "The request may still finish, so check the result before repeating a change; " +
+              "for a read, try again or ask for a smaller range.",
+          },
+          null,
+          2
+        ),
+      },
+    ],
+  };
+}
+
 function notRunning(): ToolResult {
   return {
     content: [
@@ -259,12 +282,13 @@ function bridgeErrorResult(err: BridgeError): ToolResult {
 /**
  * The one catch-block handler every tool uses: a `BridgeError` (the bridge
  * answered, but with a non-2xx status) becomes `isError: true` with its
- * code/message/status; anything else (connection refused, DNS failure, the
- * 8s/120s timeout firing) is treated as "LogTapper isn't running" rather than
- * a tool failure to retry.
+ * code/message/status; our own 8s/120s timeout means it accepted the request
+ * and is still busy; anything else (connection refused, DNS failure) is treated
+ * as "LogTapper isn't running" rather than a tool failure to retry.
  */
 function handleBridgeError(err: unknown): ToolResult {
   if (err instanceof BridgeError) return bridgeErrorResult(err);
+  if (err instanceof Error && err.name === "TimeoutError") return timedOut();
   return notRunning();
 }
 
