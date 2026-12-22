@@ -8,7 +8,7 @@ import styles from './export.module.css';
 export interface ExportDialogProps {
   store: ExportStore;
   /** The global anonymizer mode (`settingsStore.anonymizerMode`). The backend
-   *  decides from it whether exported log lines are redacted; this only says so. */
+   *  decides from it whether exported logs and notes are redacted; this only says so. */
   anonymizerMode: Accessor<AnonymizerMode>;
   /** Show the Analyzers panel, whose pinned PII card is the mode's one writer. */
   onChangeMode?: () => void;
@@ -17,8 +17,8 @@ export interface ExportDialogProps {
  *  External-pathway rule (`mode != None`), stated rather than re-decided. Under
  *  External the file and the viewer differ on purpose; the line says so. */
 const EXPORT_MODE_STATUS: Record<AnonymizerMode, string> = {
-  all: 'All — exported log lines are anonymized, as in the viewer',
-  external: 'External — exported log lines are anonymized; the viewer shows raw text',
+  all: 'All — exported logs and notes are anonymized, as in the viewer',
+  external: 'External — exported logs and notes are anonymized; the viewer shows raw text',
   none: 'None — exported raw; the anonymizer is off',
 };
 function defaultFileName(info: { sessions: { sourceFilename: string }[] }): string {

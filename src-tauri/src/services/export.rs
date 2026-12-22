@@ -41,7 +41,8 @@
 //! Once redaction applies, the mechanism is [`policy::anonymize_session_lines`],
 //! reusing the session's cached `LogAnonymizer` so token numbering matches the
 //! viewer (under `All`) and any later clipboard copy — see
-//! [`anonymize_lines_to_bytes`]. The decision is also recorded in the
+//! [`anonymize_lines_to_bytes`]. Bookmarks, analyses and editor documents quote
+//! those lines, so they go through [`policy::anonymize_prose`] as well. The decision is also recorded in the
 //! archive's manifest (`LtsManifest::anonymized`) so a re-import can badge
 //! the session instead of passing redacted logs off as raw.
 
@@ -54,7 +55,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::commands::AppState;
-use crate::core::analysis::artifact_references_session;
+use crate::core::analysis::{artifact_references_session, AnalysisArtifact};
+use crate::core::bookmark::Bookmark;
 use crate::core::log_source::{FileLogSource, StreamLogSource, ZipLogSource};
 use crate::workspace::lts::{LtsEditorTab, LtsSessionData, LtsSessionMeta};
 
@@ -173,9 +175,9 @@ fn anonymize_lines_to_bytes(ctx: &ServiceCtx, session_id: &str, mut lines: Vec<S
 /// references — this is what makes a later re-import of any one of those
 /// `.lts` files still carry the full artifact rather than a partial view.
 fn analyses_referencing_session(
-    analyses: &[crate::core::analysis::AnalysisArtifact],
+    analyses: &[AnalysisArtifact],
     session_id: &str,
-) -> Vec<crate::core::analysis::AnalysisArtifact> {
+) -> Vec<AnalysisArtifact> {
     analyses
         .iter()
         .filter(|a| artifact_references_session(a, session_id))
@@ -395,7 +397,7 @@ pub async fn run(ctx: ServiceCtx, options: ExportAllOptions) -> Result<(), Servi
         vec![vec![]; session_snapshots.len()]
     };
 
-    for ((session_id, source_filename, sref), (bookmarks, analyses)) in
+    for ((session_id, source_filename, sref), (mut bookmarks, mut analyses)) in
         session_snapshots.into_iter().zip(all_bookmarks.into_iter().zip(all_analyses))
     {
         let source_bytes = match sref {
@@ -404,6 +406,15 @@ pub async fn run(ctx: ServiceCtx, options: ExportAllOptions) -> Result<(), Servi
             SourceRef::Stream(bytes) => bytes,
             SourceRef::RawLines(lines) => anonymize_lines_to_bytes(&ctx, &session_id, lines),
         };
+
+        if anonymizing {
+            // After the lines: notes may quote a serial the lines gave a token.
+            let texts = bookmarks
+                .iter_mut()
+                .flat_map(Bookmark::texts_mut)
+                .chain(analyses.iter_mut().flat_map(AnalysisArtifact::texts_mut));
+            policy::anonymize_prose(ctx.state(), std::slice::from_ref(&session_id), texts);
+        }
 
         let session_meta: LtsSessionMeta =
             crate::services::snapshot::snapshot_pipeline_meta(ctx.state(), &session_id).into();
@@ -464,7 +475,11 @@ pub async fn run(ctx: ServiceCtx, options: ExportAllOptions) -> Result<(), Servi
     // this boundary — only owned data moves into the closure, mirroring
     // `services::pipeline::run`'s own `spawn_blocking`.
     let dest_for_write = dest.clone();
-    let editor_tabs = options.editor_tabs;
+    let mut editor_tabs = options.editor_tabs;
+    if anonymizing {
+        let texts = editor_tabs.iter_mut().flat_map(|t| [&mut t.label, &mut t.content]);
+        policy::anonymize_prose(ctx.state(), &session_ids, texts);
+    }
     let write_result = tokio::task::spawn_blocking(move || {
         crate::workspace::lts::write_lts_with(
             &dest_for_write,
@@ -1160,5 +1175,55 @@ mod tests {
             .collect();
         imported.sort();
         assert_eq!(imported, exported);
+    }
+
+    /// The manifest says "anonymized", so text that quotes the log has to be too,
+    /// even where it quotes a serial without the label that identifies one.
+    #[tokio::test]
+    async fn an_anonymized_export_redacts_bookmarks_analyses_and_documents() {
+        const SERIAL: &str = "R5CT10ABCDE";
+        let (ctx, tmp) = test_ctx().build();
+        let path = tmp.path().join("in.log");
+        std::fs::write(&path, format!("[ro.serialno]: [{SERIAL}]\n")).unwrap();
+        let id = crate::services::sessions::open(ctx.clone(), path.to_str().unwrap(), None)
+            .await
+            .unwrap()
+            .remove(0)
+            .session_id;
+        let quote = format!("{SERIAL} belongs to user@example.com");
+        crate::services::bookmarks::create(
+            &ctx, id.clone(), 0, quote.clone(), quote.clone(),
+            crate::core::bookmark::CreatedBy::User, None, None, None, None,
+        )
+        .unwrap();
+        let mut artifact = artifact_with_ref("art", Some(&id));
+        artifact.texts_mut().for_each(|t| t.clone_from(&quote));
+        ctx.state().analyses.lock().unwrap().push(artifact);
+        let dest = tmp.path().join("out.lts");
+        let tab = LtsEditorTab {
+            label: "notes".into(),
+            content: quote,
+            view_mode: "edit".into(),
+            word_wrap: false,
+            file_path: None,
+        };
+        let options = ExportAllOptions {
+            include_bookmarks: true,
+            include_analyses: true,
+            editor_tabs: vec![tab],
+            ..options_for(&dest)
+        };
+        run(ctx, options).await.unwrap();
+
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&dest).unwrap()).unwrap();
+        let mut redacted_files = 0;
+        for i in 0..zip.len() {
+            let mut text = String::new();
+            let mut file = zip.by_index(i).unwrap();
+            std::io::Read::read_to_string(&mut file, &mut text).unwrap();
+            assert!(!text.contains(SERIAL) && !text.contains("@example.com"), "{}: {text}", file.name());
+            redacted_files += usize::from(text.contains("<SERIAL-1>"));
+        }
+        assert_eq!(redacted_files, 4, "the log, its bookmarks, its analyses and the document");
     }
 }

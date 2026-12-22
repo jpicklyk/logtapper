@@ -94,8 +94,8 @@ describe('ExportDialog (D1-L11)', () => {
   // backend. The dialog only states the mode and points at its writer.
   describe('anonymizer mode status line', () => {
     it.each<[AnonymizerMode, RegExp]>([
-      ['all', /^All — exported log lines are anonymized/],
-      ['external', /^External — exported log lines are anonymized; the viewer shows raw text/],
+      ['all', /^All — exported logs and notes are anonymized/],
+      ['external', /^External — exported logs and notes are anonymized; the viewer shows raw text/],
       ['none', /^None — exported raw/],
     ])('states the mode %s and renders no anonymize checkbox', async (mode, expected) => {
       const { store } = mount({ getExportAllSessionsInfo: () => Promise.resolve(INFO) }, mode);

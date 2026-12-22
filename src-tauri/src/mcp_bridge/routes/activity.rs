@@ -1,12 +1,13 @@
 //! GET /mcp/activity?since=&limit=
 
 use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::Json;
 use serde::Deserialize;
 
 use crate::mcp_bridge::BridgeCtx;
-use crate::mcp_bridge::respond::Qs;
-use crate::services::ActivityEntry;
+use crate::mcp_bridge::respond::{client_name, Qs};
+use crate::services::{policy, ActivityEntry};
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct ActivityParams {
@@ -23,9 +24,18 @@ pub(crate) struct ActivityParams {
 /// `ActivityEntry` shape, so an agent and the UI genuinely see one feed rather
 /// than two views that can disagree. Reads are never journaled, so polling this
 /// route does not pollute it.
+///
+/// Summaries carry bookmark labels and analysis titles, so they are redacted
+/// like those are.
 pub(crate) async fn h_activity(
     State(ctx): State<BridgeCtx>,
     Qs(params): Qs<ActivityParams>,
+    headers: HeaderMap,
 ) -> Json<Vec<ActivityEntry>> {
-    Json(ctx.state.activity.list(params.limit, params.since))
+    let svc = ctx.svc(client_name(&headers));
+    let mut entries = ctx.state.activity.list(params.limit, params.since);
+    for entry in &mut entries {
+        policy::redact_prose_for_agent(&svc, entry.session_id.as_slice(), [&mut entry.summary]);
+    }
+    Json(entries)
 }

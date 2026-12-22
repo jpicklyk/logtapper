@@ -34,6 +34,17 @@ pub struct Bookmark {
     pub created_at: i64,
 }
 
+impl Bookmark {
+    /// Every free-text field, for redaction.
+    pub fn texts_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        [&mut self.label, &mut self.note]
+            .into_iter()
+            .chain(self.snippet.iter_mut().flatten())
+            .chain(self.category.iter_mut())
+            .chain(self.tags.iter_mut().flatten())
+    }
+}
+
 /// Payload emitted as `bookmark-update` Tauri event.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]

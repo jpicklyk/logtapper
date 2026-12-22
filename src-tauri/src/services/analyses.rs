@@ -33,6 +33,13 @@ use super::export::session_display_name;
 use super::policy::{self, Pathway};
 use super::{lock_svc, ServiceCtx, ServiceError};
 
+/// Every artifact goes through this before it is returned: an agent gets its
+/// text redacted, since analyses quote log lines.
+fn redact_for_caller(ctx: &ServiceCtx, artifact: &mut AnalysisArtifact) {
+    let sessions = artifact_session_ids(artifact);
+    policy::redact_prose_for_agent(ctx, &sessions, artifact.texts_mut());
+}
+
 /// Publish an analysis artifact, emit `analysis-update` (`published`),
 /// schedule an autosave flush, and journal `analysis.publish`.
 ///
@@ -89,6 +96,7 @@ pub fn publish(
         format!("artifact {}: {}", artifact.id, artifact.title),
     );
 
+    redact_for_caller(ctx, &mut artifact);
     Ok(artifact)
 }
 
@@ -133,7 +141,7 @@ pub fn update(
     sections: Option<Vec<AnalysisSection>>,
     fallback_session: Option<String>,
 ) -> Result<AnalysisArtifact, ServiceError> {
-    let updated = {
+    let mut updated = {
         let mut analyses = lock_svc(&ctx.state().analyses, "analyses")?;
         let art = analyses
             .iter_mut()
@@ -166,6 +174,7 @@ pub fn update(
         format!("artifact {}", updated.id),
     );
 
+    redact_for_caller(ctx, &mut updated);
     Ok(updated)
 }
 
@@ -230,19 +239,26 @@ pub fn list(
     ctx: &ServiceCtx,
     session_id: Option<&str>,
 ) -> Result<Vec<AnalysisArtifact>, ServiceError> {
-    let analyses = lock_svc(&ctx.state().analyses, "analyses")?;
-    Ok(match session_id {
-        None => analyses.clone(),
-        Some(sid) => analyses
-            .iter()
-            .filter(|a| artifact_references_session(a, sid))
-            .cloned()
-            .collect(),
-    })
+    // The `analyses` lock ends here: redaction takes the anonymizer's own locks.
+    let mut selected: Vec<AnalysisArtifact> = lock_svc(&ctx.state().analyses, "analyses")?
+        .iter()
+        .filter(|a| session_id.map_or(true, |sid| artifact_references_session(a, sid)))
+        .cloned()
+        .collect();
+    for artifact in &mut selected {
+        redact_for_caller(ctx, artifact);
+    }
+    Ok(selected)
 }
 
 /// Get a single analysis artifact by id (workspace-unique).
 pub fn get(ctx: &ServiceCtx, artifact_id: &str) -> Result<AnalysisArtifact, ServiceError> {
+    let mut artifact = get_stored(ctx, artifact_id)?;
+    redact_for_caller(ctx, &mut artifact);
+    Ok(artifact)
+}
+
+fn get_stored(ctx: &ServiceCtx, artifact_id: &str) -> Result<AnalysisArtifact, ServiceError> {
     let analyses = lock_svc(&ctx.state().analyses, "analyses")?;
     analyses
         .iter()
@@ -447,7 +463,7 @@ fn resolve_document(
     ctx: &ServiceCtx,
     opts: &AnalysisMarkdownOptions,
 ) -> Result<ResolvedDocument, ServiceError> {
-    let mut artifact = get(ctx, &opts.artifact_id)?;
+    let mut artifact = get_stored(ctx, &opts.artifact_id)?;
     // Read-compat: an artifact persisted before per-reference attribution
     // carries its session at the artifact level; stamping it onto the
     // references is what lets them resolve at all.
@@ -518,6 +534,14 @@ fn resolve_document(
                 }
             }
         }
+        // After the lines: the narrative may quote a serial they gave a token.
+        let session_ids: Vec<String> = sources.iter().map(|s| s.session_id.clone()).collect();
+        let narrative = std::iter::once(&mut artifact.title).chain(sections.iter_mut().flat_map(|s| {
+            [&mut s.heading, &mut s.body]
+                .into_iter()
+                .chain(s.references.iter_mut().map(|r| &mut r.label))
+        }));
+        policy::anonymize_prose(ctx.state(), &session_ids, narrative);
     }
 
     Ok(ResolvedDocument {
@@ -1386,6 +1410,35 @@ mod tests {
                 let out = render_markdown(&ctx, opts(0)).unwrap();
                 assert_eq!(out.contains("user1@example.com"), expect_raw, "{mode:?}/raw_access={raw_access}: {out}");
                 assert_eq!(out.contains("· anonymized"), !expect_raw, "{mode:?}/raw_access={raw_access}: header marker");
+            }
+        }
+
+        #[test]
+        fn the_narrative_is_redacted_with_the_lines() {
+            let (ctx, _tmp) = pii_ctx(false, AnonymizerMode::External, false);
+            for text in ctx.state().analyses.lock().unwrap()[0].texts_mut() {
+                *text = "from user1@example.com".to_string();
+            }
+            let out = render_markdown(&ctx, opts(0)).unwrap();
+            assert!(!out.contains("@example.com"), "{out}");
+            assert!(out.starts_with("# from <EMAIL-"), "{out}");
+        }
+
+        #[test]
+        fn an_agent_reads_a_redacted_artifact_and_the_ui_the_stored_one() {
+            for (agent, raw_access, expect_raw) in [(true, false, false), (true, true, true), (false, false, true)] {
+                let (ctx, _tmp) = pii_ctx(agent, AnonymizerMode::External, raw_access);
+                let raw = "from user1@example.com";
+                let id = {
+                    let mut stored = ctx.state().analyses.lock().unwrap();
+                    stored[0].texts_mut().for_each(|t| *t = raw.to_string());
+                    stored[0].id.clone()
+                };
+                let updated = update(&ctx, id.clone(), None, None, None).unwrap();
+                for mut seen in [get(&ctx, &id).unwrap(), list(&ctx, None).unwrap().remove(0), updated] {
+                    assert!(seen.texts_mut().all(|t| (t == raw) == expect_raw), "{seen:?}");
+                }
+                assert!(ctx.state().analyses.lock().unwrap()[0].texts_mut().all(|t| t == raw));
             }
         }
 

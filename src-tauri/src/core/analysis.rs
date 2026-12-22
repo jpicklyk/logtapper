@@ -74,6 +74,17 @@ pub struct AnalysisArtifact {
     pub legacy_session_id: Option<String>,
 }
 
+impl AnalysisArtifact {
+    /// Every free-text field, for redaction.
+    pub fn texts_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        std::iter::once(&mut self.title).chain(self.sections.iter_mut().flat_map(|s| {
+            [&mut s.heading, &mut s.body]
+                .into_iter()
+                .chain(s.references.iter_mut().map(|r| &mut r.label))
+        }))
+    }
+}
+
 /// Payload emitted as `analysis-update` Tauri event.
 #[derive(Debug, Clone, Serialize, TS)]
 #[serde(rename_all = "camelCase")]

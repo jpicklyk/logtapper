@@ -403,6 +403,16 @@ impl PiiDetector for ImeiDetector {
 
 static SERIAL_RE: OnceLock<Regex> = OnceLock::new();
 
+/// A serial has no shape of its own, so it is only recognised after a label:
+/// `serial: X`, `Serial Number: X`, `SerialNumber=X`, `[ro.serialno]: [X]`,
+/// `androidboot.serialno=X`, `"serial":"X"`, `sn:X`, `device_sn=X`, `SN X`.
+/// The lowercase `sn` forms need a word start, or `dsn:` and the like match.
+pub const SERIAL_PATTERN: &str = concat!(
+    r#"(?i)(?:serial(?:[\s_-]?(?:number|num|no\.?))?\\?["'\]]?\s*[=:#]\s*\\?["'\[]?"#,
+    r#"|(?:\b|_)sn\\?["'\]]?\s*[=:]\s*\\?["'\[]?"#,
+    r#"|(?-i:SN)[:\s])([A-Za-z0-9]{6,64})"#,
+);
+
 pub struct SerialDetector;
 
 impl PiiDetector for SerialDetector {
@@ -410,13 +420,10 @@ impl PiiDetector for SerialDetector {
         PiiCategory::Serial
     }
     fn quick_screen(&self, text: &str) -> bool {
-        // Include SERIAL (all-caps) because the regex is (?i) but contains() is case-sensitive.
-        text.contains("serial") || text.contains("Serial") || text.contains("SERIAL") || text.contains("SN")
+        contains_ci(text, "serial") || contains_ci(text, "sn")
     }
     fn find_all(&self, text: &str) -> Vec<PiiMatch> {
-        let re = SERIAL_RE.get_or_init(|| {
-            Regex::new(r"(?i)(?:serial\s*[=:]\s*|SN[:\s])([A-Za-z0-9]{6,20})").unwrap()
-        });
+        let re = SERIAL_RE.get_or_init(|| Regex::new(SERIAL_PATTERN).unwrap());
         capture_group1_matches(re, text, PiiCategory::Serial)
     }
 }

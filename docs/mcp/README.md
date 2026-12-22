@@ -150,7 +150,7 @@ The server exposes tools in these groups:
   subject to the allowlist in **Settings → General → MCP File Access**. Agents
   can't replace an existing file, except when saving over a workspace (`.ltw`)
 
-Log text reaching an agent is PII-redacted unless you opt out in Settings.
+Log text, bookmarks and analyses reaching an agent are PII-redacted unless you opt out in Settings.
 Agents cannot change the anonymizer, the open-file allowlist or their own raw
 access — those switches are UI-only by design.
 

@@ -139,7 +139,7 @@ pub fn test_anonymizer(ctx: &ServiceCtx, text: String) -> Result<AnonymizerTestR
 /// [`Pathway::External`] decision.
 ///
 /// Unlike [`test_anonymizer`] this uses the *session's* cached
-/// `LogAnonymizer` (`mcp_anonymizers`, via [`policy::anonymize_session_text`])
+/// `LogAnonymizer` (`mcp_anonymizers`, via [`policy::anonymize_prose`])
 /// so the tokens in a pasted snippet match what the viewer and an `.lts`
 /// export of the same session show. Returns `text` unchanged when the mode
 /// says this pathway is raw (`None`), and under `All` the cache the caller
@@ -158,7 +158,9 @@ pub fn anonymize_text(ctx: &ServiceCtx, session_id: &str, text: String) -> Resul
     if !policy::should_anonymize_for(ctx, Pathway::External) {
         return Ok(text);
     }
-    Ok(policy::anonymize_session_text(ctx.state(), session_id, &text))
+    let mut text = text;
+    policy::anonymize_prose(ctx.state(), &[session_id.to_string()], [&mut text]);
+    Ok(text)
 }
 
 /// The token -> original-value map accumulated for `session_id`.
