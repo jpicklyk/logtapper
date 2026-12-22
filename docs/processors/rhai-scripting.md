@@ -242,12 +242,12 @@ if ("size" in fields) && (fields.size > 0) { ... }
 ## 8. History Access
 
 The engine maintains a rolling buffer of the last 1,000 lines that passed the processor's filter.
-History is built lazily — no overhead if you never call these functions.
+There is no overhead if your script never mentions these functions. If it does, the buffer is copied for every line that reaches the script, whether or not that line calls them.
 
 | Function | Return |
 |---|---|
 | `history_len()` | `i64` — number of lines in the buffer (0–1000) |
-| `history_get(i)` | Map or `()` — index 0 is the most recent previous line |
+| `history_get(i)` | Map or `()` — index 0 is the oldest line in the buffer, `history_len() - 1` the most recent previous line |
 
 Each history entry map contains: `timestamp`, `level`, `tag`, `message`, `pid`, `tid`.
 
@@ -258,15 +258,15 @@ Each history entry map contains: `timestamp`, `level`, `tag`, `message`, `pid`, 
 ```rhai
 // Look back through recent history for a matching line
 let found = false;
-let i = 0;
-while i < history_len() {
+let i = history_len() - 1;
+while i >= 0 {
     let entry = history_get(i);
     if entry == () { break; }
     if entry.tag == "ActivityManager" {
         found = true;
         break;
     }
-    i += 1;
+    i -= 1;
 }
 
 if found {

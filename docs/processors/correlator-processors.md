@@ -81,7 +81,7 @@ If any extraction referenced in the condition failed to match (field is absent),
 
 **`within_lines`** — Lookback window measured in log lines. When the trigger fires, the engine searches back this many lines for matching non-trigger source events. Use for file analysis where line proximity is a reliable proxy for time proximity.
 
-**`within_ms`** — Lookback window measured in milliseconds, using parsed log timestamps. Use for time-based correlation when precise timing matters. Specify only one of `within_lines` or `within_ms`.
+**`within_ms`** — Lookback window measured in milliseconds, using parsed log timestamps. Use for time-based correlation when precise timing matters. Specify only one of `within_lines` or `within_ms`. Without `within_lines`, only the latest 10,000 matches of each source are kept.
 
 **`emit`** — A template string that produces the correlation event message. Uses double-brace syntax: `{{source_id.field_name}}`. All extracted fields from all matched sources are available. See the Template Syntax section below.
 

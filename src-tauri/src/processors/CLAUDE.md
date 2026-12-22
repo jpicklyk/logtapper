@@ -34,7 +34,7 @@ Raw lines ─► Pre-filter (tag union, Aho-Corasick, RegexSet) ─► skip unne
 
 ## YAML schema
 
-The canonical reference for the reporter schema is the sample YAML in schema tests and `claude/generator.rs:GENERATOR_SYSTEM_PROMPT`. When debugging parse errors, check `reporter/schema.rs` for serde tag/rename annotations — mismatches silently produce 0 matches.
+The canonical reference for the reporter schema is the sample YAML in schema tests and `docs/processors/reporter-processors.md`. When debugging parse errors, check `reporter/schema.rs` for serde tag/rename annotations — mismatches silently produce 0 matches.
 
 ## Storage — disk-persisted
 

@@ -1,6 +1,5 @@
 pub mod anonymizer;
 pub mod charts;
-pub mod claude;
 pub mod commands;
 pub mod core;
 pub mod mcp_bridge;
@@ -210,12 +209,18 @@ pub fn run() {
                 }
             }
 
-            if cfg!(debug_assertions) {
-                app.handle().plugin(
-                    tauri_plugin_log::Builder::default()
-                        .level(log::LevelFilter::Info)
-                        .build(),
-                )?;
+            // Release builds too: a failed autosave is reported nowhere else.
+            // Writes to stdout and the OS log directory. An unwritable log
+            // directory must not stop the app from starting.
+            let logging = app.handle().plugin(
+                tauri_plugin_log::Builder::default()
+                    .level(log::LevelFilter::Info)
+                    .max_file_size(5_000_000)
+                    .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(2))
+                    .build(),
+            );
+            if let Err(e) = logging {
+                eprintln!("[startup] logging is off: {e}");
             }
 
             let data_dir = app.path().app_data_dir()?;
@@ -443,9 +448,6 @@ pub fn run() {
             commands::processors::load_pack_from_file,
             commands::charts::get_chart_data,
             commands::charts::get_timeline_data,
-            commands::claude::set_claude_api_key,
-            commands::claude::claude_analyze,
-            commands::claude::claude_generate_processor,
             commands::anonymizer::get_anonymizer_config,
             commands::anonymizer::set_anonymizer_config,
             commands::anonymizer::test_anonymizer,
