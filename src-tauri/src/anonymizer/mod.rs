@@ -211,6 +211,13 @@ impl LogAnonymizer {
         }
     }
 
+    /// Anonymize text a person or an agent wrote *about* a log: a note, a label,
+    /// an analysis. Prose quotes a serial without the label [`Self::anonymize`]
+    /// needs, so values the log lines already gave a token are replaced first.
+    pub fn anonymize_prose(&self, text: &str) -> String {
+        self.anonymize(&self.mappings.replace_known_unlabelled(text)).0
+    }
+
     /// The existing token for `text` when it is a known PII value as a whole,
     /// otherwise [`Self::anonymize`].
     pub fn anonymize_known(&self, text: &str) -> String {
@@ -292,6 +299,50 @@ mod tests {
         let (out, spans) = anon.anonymize(text);
         assert_eq!(out, text);
         assert!(spans.is_empty());
+    }
+
+    #[test]
+    fn replaces_serials_in_every_labelled_form() {
+        for line in [
+            "[ro.serialno]: [R5CT10ABCDE]",
+            "[ril.serialnumber]: [R5CT10ABCDE]",
+            "Kernel command line: androidboot.serialno=R5CT10ABCDE quiet",
+            "usb 1-1: SerialNumber: R5CT10ABCDE",
+            "Serial Number: R5CT10ABCDE",
+            "Serial No. : R5CT10ABCDE",
+            r#"{"serial":"R5CT10ABCDE"}"#,
+            r#"{\"serialNumber\": \"R5CT10ABCDE\"}"#,
+            "serial: R5CT10ABCDE",
+            "sn:R5CT10ABCDE",
+            "device_sn=R5CT10ABCDE",
+            "SN R5CT10ABCDE",
+            "PSN:R5CT10ABCDE",
+        ] {
+            let (out, _) = LogAnonymizer::new().anonymize(line);
+            assert!(!out.contains("R5CT10ABCDE"), "{line} became {out}");
+            assert!(out.contains("<SERIAL-1>"), "{line} became {out}");
+        }
+        let long = "A1".repeat(16);
+        let (out, _) = LogAnonymizer::new().anonymize(&format!("serial={long}"));
+        assert_eq!(out, "serial=<SERIAL-1>", "no tail may be left over");
+    }
+
+    #[test]
+    fn serial_labels_inside_other_words_are_left_alone() {
+        for line in ["dsn: abcdef123", "serialize: done", "serialVersionUID changed", "isn=123456789", "transmission sn unknown"] {
+            assert_eq!(LogAnonymizer::new().anonymize(line).0, line);
+        }
+    }
+
+    #[test]
+    fn prose_reuses_the_tokens_of_values_quoted_without_their_label() {
+        let anon = LogAnonymizer::new();
+        anon.anonymize("[ro.serialno]: [R5CT10ABCDE]");
+        anon.anonymize("SN mismatch");
+        assert_eq!(
+            anon.anonymize_prose("(R5CT10ABCDE) and xR5CT10ABCDE: mismatch, mail a@example.com"),
+            "(<SERIAL-1>) and xR5CT10ABCDE: mismatch, mail <EMAIL-1>"
+        );
     }
 
     /// All 12 patterns observed as email false positives in real Android logs.

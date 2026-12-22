@@ -430,6 +430,43 @@ pub fn redact_labels<'v>(
     });
 }
 
+/// Redact text written *about* a log (bookmarks, analyses, activity summaries)
+/// before an agent reads it. A no-op for the `Ui`, under mode `All` too: the
+/// app edits this text in place, and a redacted copy would be saved back over
+/// the original.
+///
+/// `session_ids` are the sessions the text talks about; it is redacted with
+/// each one's anonymizer so tokens match those sessions' lines.
+pub fn redact_prose_for_agent<'v>(
+    ctx: &ServiceCtx,
+    session_ids: &[String],
+    texts: impl IntoIterator<Item = &'v mut String>,
+) {
+    if ctx.caller().is_agent() && should_anonymize_for(ctx, Pathway::External) {
+        anonymize_prose(ctx.state(), session_ids, texts);
+    }
+}
+
+/// The unconditional mechanism behind [`redact_prose_for_agent`], for exports
+/// that made their own decision. Same lock rule as [`redact_lines`].
+pub fn anonymize_prose<'v>(
+    state: &AppState,
+    session_ids: &[String],
+    texts: impl IntoIterator<Item = &'v mut String>,
+) {
+    // Text tied to no session still needs an anonymizer; "" is never a real id.
+    let unattributed = [String::new()];
+    let session_ids = if session_ids.is_empty() { &unattributed } else { session_ids };
+    let mut texts: Vec<&mut String> = texts.into_iter().collect();
+    for session_id in session_ids {
+        with_session_anonymizer(state, session_id, |anon| {
+            for text in &mut texts {
+                **text = anon.anonymize_prose(text);
+            }
+        });
+    }
+}
+
 /// Apply `session_id`'s anonymizer to `raw`, unconditionally.
 ///
 /// This is the *mechanism*, not the decision — [`should_anonymize`] owns the

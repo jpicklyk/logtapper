@@ -16,7 +16,15 @@ use uuid::Uuid;
 use crate::core::bookmark::{Bookmark, BookmarkUpdateEvent, CreatedBy};
 use crate::workspace::autosave::schedule_autosave;
 
-use super::{lock_svc, ServiceCtx, ServiceError};
+use super::{lock_svc, policy, ServiceCtx, ServiceError};
+
+/// `bookmark` as the caller may see it: an agent gets its text redacted, since
+/// labels, notes and snippets quote log lines.
+fn visible_to_caller(ctx: &ServiceCtx, mut bookmark: Bookmark) -> Bookmark {
+    let session = [bookmark.session_id.clone()];
+    policy::redact_prose_for_agent(ctx, &session, bookmark.texts_mut());
+    bookmark
+}
 
 /// Create a bookmark, emit `bookmark-update` (`created`), schedule an
 /// autosave flush, and journal `bookmark.create`.
@@ -81,7 +89,7 @@ pub fn create(
         format!("line {}: {}", bookmark.line_number, bookmark.label),
     );
 
-    Ok(bookmark)
+    Ok(visible_to_caller(ctx, bookmark))
 }
 
 /// Update a bookmark's label / note / category / tags, emit `bookmark-update`
@@ -139,7 +147,7 @@ pub fn update(
         format!("bookmark {bookmark_id}"),
     );
 
-    Ok(updated)
+    Ok(visible_to_caller(ctx, updated))
 }
 
 /// Remove a bookmark, emit `bookmark-update` (`deleted`), schedule an
@@ -181,7 +189,7 @@ pub fn remove(
         format!("bookmark {bookmark_id}"),
     );
 
-    Ok(removed)
+    Ok(visible_to_caller(ctx, removed))
 }
 
 /// List bookmarks for a session, optionally filtered by `category` and/or
@@ -194,8 +202,10 @@ pub fn list(
     category: Option<&str>,
     tag: Option<&str>,
 ) -> Result<Vec<Bookmark>, ServiceError> {
-    let bookmarks = lock_svc(&ctx.state().bookmarks, "bookmarks")?;
-    let list = bookmarks.get(session_id).cloned().unwrap_or_default();
+    let list = lock_svc(&ctx.state().bookmarks, "bookmarks")?
+        .get(session_id)
+        .cloned()
+        .unwrap_or_default();
     Ok(list
         .into_iter()
         .filter(|bm| {
@@ -215,6 +225,7 @@ pub fn list(
             }
             true
         })
+        .map(|bm| visible_to_caller(ctx, bm))
         .collect())
 }
 
@@ -226,6 +237,33 @@ mod tests {
 
     fn mk_tags(tags: &[&str]) -> Option<Vec<String>> {
         Some(tags.iter().copied().map(str::to_string).collect())
+    }
+
+    #[test]
+    fn an_agent_reads_redacted_text_and_the_stored_bookmark_stays_raw() {
+        let build = || test_ctx().with_session("s1", 5);
+        let raw = "mail user@example.com";
+        for (builder, sees_raw) in [
+            (build(), true),
+            (build().agent("mcp"), false),
+            (build().agent("mcp").agent_raw_access(true), true),
+        ] {
+            let (ctx, _tmp) = builder.build();
+            let created = create(
+                &ctx, "s1".into(), 1, raw.into(), raw.into(), CreatedBy::User, None,
+                Some(vec![raw.into()]), Some(raw.into()), mk_tags(&[raw]),
+            )
+            .unwrap();
+            let updated =
+                update(&ctx, "s1".into(), created.id.clone(), None, None, None, None).unwrap();
+            let listed = list(&ctx, "s1", None, None).unwrap().remove(0);
+            for mut seen in [created, updated, listed] {
+                assert_eq!(seen.texts_mut().count(), 5);
+                assert!(seen.texts_mut().all(|t| (t == raw) == sees_raw), "{seen:?}");
+            }
+            let mut stored = ctx.state().bookmarks.lock().unwrap()["s1"][0].clone();
+            assert!(stored.texts_mut().all(|t| t == raw));
+        }
     }
 
     #[test]

@@ -170,6 +170,11 @@ indexer and the ADB reader task depend on landing on that runtime. Test doubles
   Prefer `pipeline::redact_result_values`, which redacts the source lines first: a serial
   number is only recognisable next to its label, and the value then reuses that token.
   Render templates (insight messages, summaries) *after* redacting their values.
+- **`redact_prose_for_agent` / `anonymize_prose`** — for text written *about* a log:
+  bookmarks, analyses, activity summaries, editor documents in an export. It also replaces
+  serials the lines already gave a token but that are quoted without their label. The `Ui`
+  is never redacted here, under `All` either: it edits the text in place and would save the
+  tokens over the original. Exports redact prose *after* the lines.
 - **`deny_agent_gate_mutation(ctx, what) -> Result<(), ServiceError>`** — an agent may
   never widen its own gate. Called first by `set_anonymizer_config`, `set_open_allowlist`,
   `set_agent_raw_access` (the sharpest case — it decides whether an agent sees PII at all,

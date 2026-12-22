@@ -97,6 +97,41 @@ impl PiiMappings {
         token
     }
 
+    /// Replace values in `text` that were already tokenized and that no detector
+    /// would recognise without their label: serials, advertising ids and
+    /// session ids. Whole words only.
+    pub fn replace_known_unlabelled(&self, text: &str) -> String {
+        const PREFIXES: [&str; 3] = ["<SERIAL-", "<GAID-", "<SESSION-"];
+        let fwd = self.forward.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut known: Vec<(&String, &String)> = fwd
+            .iter()
+            .filter(|(raw, token)| {
+                PREFIXES.iter().any(|p| token.starts_with(p))
+                    // `SN mismatch` tokenizes a plain word; prose must keep it.
+                    && raw.bytes().any(|b| b.is_ascii_digit())
+                    && text.contains(raw.as_str())
+            })
+            .collect();
+        known.sort_by_key(|(raw, _)| std::cmp::Reverse(raw.len()));
+
+        let mut out = text.to_string();
+        for (raw, token) in known {
+            let mut next = String::with_capacity(out.len());
+            let mut cursor = 0;
+            for (start, _) in out.match_indices(raw.as_str()) {
+                let end = start + raw.len();
+                let inside_word = out[..start].ends_with(char::is_alphanumeric)
+                    || out[end..].starts_with(char::is_alphanumeric);
+                next.push_str(&out[cursor..start]);
+                next.push_str(if inside_word { raw } else { token });
+                cursor = end;
+            }
+            next.push_str(&out[cursor..]);
+            out = next;
+        }
+        out
+    }
+
     /// The token already assigned to `raw`, if any. Never assigns one.
     pub fn existing_token(&self, raw: &str) -> Option<String> {
         self.forward

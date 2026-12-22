@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use super::detectors::PiiCategory;
+use super::detectors::{PiiCategory, SERIAL_PATTERN};
 use ts_rs::TS;
 
 /// Where the anonymizer applies — the one master switch over every use of it.
@@ -165,7 +165,7 @@ fn default_detector_entries() -> Vec<DetectorEntry> {
             enabled: true,
             patterns: vec![p(
                 "Serial (keyword-anchored)",
-                r"(?i)(?:serial\s*[=:]\s*|SN[:\s])([A-Za-z0-9]{6,20})",
+                SERIAL_PATTERN,
             )],
         },
         DetectorEntry {

@@ -226,6 +226,18 @@ async fn activity_route_returns_pushed_entries_newest_last() {
 }
 
 #[tokio::test]
+async fn activity_route_redacts_the_labels_quoted_in_summaries() {
+    let (router, state, _sink, _tmp) = app();
+    state.activity.push(Caller::Ui, "bookmark.create", Some("s1"), "line 3: mail user@example.com");
+    state.activity.push(Caller::Ui, "analysis.publish", None, "artifact a: user@example.com");
+
+    let (_, body) = get(&router, "/mcp/activity", &trusted_headers()).await;
+    assert_eq!(body[0]["summary"], "line 3: mail <EMAIL-1>");
+    assert_eq!(body[1]["summary"], "artifact a: <EMAIL-1>");
+    assert!(state.activity.list(None, None)[0].summary.contains("@example.com"), "the UI's feed stays raw");
+}
+
+#[tokio::test]
 async fn activity_route_honors_since_and_limit() {
     let (router, state, _sink, _tmp) = app();
     let mut ids = Vec::new();
